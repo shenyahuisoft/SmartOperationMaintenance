@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>公司智能运维客服 · OpsCopilot</title>
+    <script>
+        if (!location.pathname.endsWith('/') && !/\.html?$/i.test(location.pathname)) {
+            location.replace(location.pathname + '/' + location.search + location.hash);
+        }
+    </script>
+    <link rel="stylesheet" href="css/app.css?v=2026122104" />
+</head>
+<body>
+    <!-- 顶部导航栏 -->
+    <header class="topbar">
+        <div class="topbar-brand">
+            <div class="brand-logo">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+                    <path d="M2 17l10 5 10-5"></path>
+                    <path d="M2 12l10 5 10-5"></path>
+                </svg>
+            </div>
+            <div>
+                <div class="brand-title"><span id="brandTitleText">智能运维助手</span> <span class="brand-tag" id="brandTagText">加载中</span></div>
+                <div class="brand-subtitle" id="headerStatsText">正在加载本地知识库...</div>
+            </div>
+        </div>
+
+        <nav class="topbar-tabs" role="tablist">
+            <button class="nav-tab active" data-tab="search" title="快捷键 Alt + 1">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span>秒搜 &amp; 拟答</span>
+            </button>
+            <button class="nav-tab" data-tab="ingest" title="快捷键 Alt + 2">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+                <span>随手收录</span>
+            </button>
+            <button class="nav-tab" data-tab="manage" title="快捷键 Alt + 3">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <span>知识库 &amp; 汇总</span>
+            </button>
+        </nav>
+
+        <div class="topbar-actions" style="display:flex;gap:8px;align-items:center;">
+            <button class="btn btn-outline btn-sm" id="btnAiBotPill" title="查看或配置企微智能机器人长连接">
+                <span class="api-dot" id="aiBotStatusDot"></span>
+                <span id="aiBotStatusLabel">企微机器人连接中</span>
+            </button>
+            <button class="btn btn-outline btn-sm" id="btnOpenSettings">
+                <span class="api-dot" id="apiStatusDot"></span>
+                <span id="apiStatusLabel">DeepSeek 设置</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- 主内容容器 -->
+    <main class="container">
+
+        <!-- ==================== TAB 1: 秒搜 & 拟答 ==================== -->
+        <section class="tab-panel active" id="panel-search">
+            <div class="search-hero card">
+                <div class="search-header-row">
+                    <div>
+                        <h2 class="section-title">同事发来企微问题或截图？直接 Ctrl+V 粘贴（文字/图片通吃）</h2>
+                        <p class="section-desc">支持在下方输入框直接 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴企微报错截图或拖拽图片，本地免费离线 OCR 秒级提字并自动匹配方案；按 <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 触发 AI 拟答。</p>
+                    </div>
+                    <div class="search-quick-btns">
+                        <label class="btn btn-outline btn-sm" style="cursor:pointer;" title="选择本地报错截图离线提取文字">
+                            🖼️ 传图识字
+                            <input type="file" id="searchImageFileInput" accept="image/*" hidden />
+                        </label>
+                        <button class="btn btn-ghost btn-sm" id="btnPasteQuestion" title="直接读取剪贴板文字或截图并搜索">📋 粘贴剪贴板</button>
+                        <button class="btn btn-ghost btn-sm" id="btnClearQuestion">清空</button>
+                    </div>
+                </div>
+
+                <div class="search-box-wrap drop-zone" id="searchDropZone">
+                    <textarea id="searchInput" rows="3" placeholder="在此粘贴同事发来的企微消息，或直接 Ctrl+V 粘贴报错截图（离线识图，数据不出本机）..."></textarea>
+                    <div class="ocr-preview-strip hidden" id="searchOcrStrip"></div>
+                </div>
+
+                <div class="search-toolbar">
+                    <div class="category-pills" id="searchCategoryPills">
+                        <button class="pill active" data-cat="">全部模块</button>
+                    </div>
+                    <div class="search-actions">
+                        <button class="btn btn-primary" id="btnAiAsk">
+                            <span>✨ AI 智能语义拟答</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- AI 智能拟答流式输出面板 -->
+            <div class="card ai-answer-panel hidden" id="aiAnswerPanel">
+                <div class="ai-panel-header">
+                    <div class="ai-panel-title">
+                        <span class="ai-badge">DeepSeek 拟定回复</span>
+                        <span class="ai-status-text" id="aiAskStatusText">正在检索知识库并拟定回复...</span>
+                    </div>
+                    <div class="ai-panel-actions">
+                        <select id="aiSendBotSelect" class="select-sm" title="选择要推送的企业微信群机器人"></select>
+                        <select id="aiSendMsgType" class="select-sm" title="选择发送格式">
+                            <option value="markdown" selected>Markdown</option>
+                            <option value="text">普通文本</option>
+                        </select>
+                        <input type="text" id="aiSendMentionInput" class="input-sm mention-input" placeholder="@人：手机号/账号/@all" title="需要 @ 的群成员（手机号、企微账号或 @all，多个用逗号分隔）" />
+                        <button class="btn btn-primary btn-sm" id="btnSendAiToWeCom">📢 发送到企微群</button>
+                        <button class="btn btn-success btn-sm" id="btnCopyAiAnswer">📋 一键复制</button>
+                        <button class="btn btn-ghost btn-sm" id="btnCloseAiPanel">收起</button>
+                    </div>
+                </div>
+                <textarea class="ai-answer-editor" id="aiAnswerText" rows="6" placeholder="AI 正在生成回复，生成后你也可以在此微调文字再一键复制..."></textarea>
+                <div class="ai-refs-bar hidden" id="aiRefsBar">
+                    <span class="refs-label">引用历史卡片：</span>
+                    <div class="refs-chips" id="aiRefsChips"></div>
+                </div>
+                <div class="ai-ref-images-bar hidden" id="aiRefImagesBar">
+                    <span class="refs-label">📎 关联参考配图（勾选后点「发送到企微群」会一并发出，也可点复制贴给个人微信）：</span>
+                    <div class="card-images-strip" id="aiRefImagesGrid"></div>
+                </div>
+            </div>
+
+            <!-- 本地即时匹配结果区 -->
+            <div class="results-header">
+                <span id="searchResultTitle" class="results-count">高频常用知识卡</span>
+                <span class="results-tip">提示：点击卡片上的「一键复制标准回复」会自动将该问题被问频次 +1</span>
+            </div>
+            <div class="knowledge-grid" id="searchResultsList"></div>
+        </section>
+
+        <!-- ==================== TAB 2: 随手收录 ==================== -->
+        <section class="tab-panel" id="panel-ingest">
+            <div class="ingest-layout">
+                <!-- 左栏：原始企微对话粘贴区 -->
+                <div class="card ingest-raw-card">
+                    <div class="card-header-flex">
+                        <div>
+                            <h2 class="section-title">1. 粘贴企微聊天记录 / 报错截图</h2>
+                            <p class="section-desc">直接把企微多轮对话粘进来；如果聊天里有报错截图，直接在框内按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 贴图（支持连续贴多张），本地离线 OCR 会自动把图中文字插入对话！</p>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-shrink:0;">
+                            <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+                                🖼️ 插入截图识字
+                                <input type="file" id="ingestImageFileInput" accept="image/*" multiple hidden />
+                            </label>
+                            <button class="btn btn-ghost btn-sm" id="btnFillDemoChat">填入示例</button>
+                        </div>
+                    </div>
+
+                    <div class="drop-zone" id="ingestDropZone">
+                        <textarea id="rawChatInput" rows="14" placeholder="支持直接 Ctrl+V 粘贴文字或企微截图！示例：
+张三 14:22
+哥，帮我看下 CRM 客户跟进记录保存不了，提示【字段校验失败：行业分类为空】，但我明明选了制造业啊！
+
+我 14:25
+你是不是从老线索转过来的客户？今年二级行业字典升级过，老线索带过来的旧行业编码停用了。你点一下行业下拉框旁边的“清除”，重新点选一下“制造业 -> 装备制造”再保存试试。
+
+张三 14:26
+还真是！重选一下保存成功了，太感谢了！"></textarea>
+                        <div class="ocr-preview-strip hidden" id="ingestOcrStrip"></div>
+                    </div>
+
+                    <div class="ingest-raw-footer">
+                        <button class="btn btn-ghost" id="btnClearRawChat">清空原文</button>
+                        <button class="btn btn-primary" id="btnExtractChat">✨ AI 自动提炼成知识卡</button>
+                    </div>
+
+                    <!-- 相似旧卡片防重提醒 -->
+                    <div class="similar-alert hidden" id="similarAlertBox">
+                        <div class="similar-alert-title">⚠️ 检测到库中已有相似历史记录（可一键融合，避免重复建卡）：</div>
+                        <div class="similar-list" id="similarItemsList"></div>
+                    </div>
+                </div>
+
+                <!-- 右栏：结构化知识卡编辑与入库 -->
+                <div class="card ingest-form-card">
+                    <div class="card-header-flex">
+                        <div>
+                            <h2 class="section-title" id="ingestFormHeading">2. 确认或微调知识卡（可手动直接录入）</h2>
+                            <p class="section-desc" id="ingestFormModeDesc">当前模式：新建知识卡入库</p>
+                        </div>
+                        <button class="btn btn-ghost btn-sm hidden" id="btnCancelMergeMode">取消更新旧卡，改为新建</button>
+                    </div>
+
+                    <form id="ingestForm" class="kb-form">
+                        <input type="hidden" id="ingestTargetId" value="" />
+
+                        <div class="form-row-2">
+                            <div class="form-group">
+                                <label for="cardTitle">问题标准标题 <span class="req">*</span></label>
+                                <input type="text" id="cardTitle" required placeholder="如：老线索转客户保存时提示“行业分类为空”" />
+                            </div>
+                            <div class="form-group">
+                                <label for="cardCategory">所属系统 / 分类</label>
+                                <input type="text" id="cardCategory" list="categoryDatalist" placeholder="如：CRM系统 / OA审批 / 账号权限" />
+                                <datalist id="categoryDatalist"></datalist>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="cardKeywords">常见口语问法 &amp; 报错关键词 <span class="label-hint">（逗号分隔，越丰富下次越好搜）</span></label>
+                            <input type="text" id="cardKeywords" placeholder="如：保存不了, 字段校验失败, 行业分类为空, 老线索转客户" />
+                        </div>
+
+                        <div class="form-group">
+                            <label for="cardRootCause">🔒 根因与内部排查备忘 <span class="label-hint">（仅供你自己看：原因、表名、后台操作路径）</span></label>
+                            <textarea id="cardRootCause" rows="3" placeholder="记录内部技术原因、排查 SQL 或管理后台路径，AI 拟答时不会把敏感表名直接发给同事..."></textarea>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="cardReply">💬 对外标准回复话术 <span class="req">*</span> <span class="label-hint">（下次一键复制直接发回企业微信）</span></label>
+                            <textarea id="cardReply" rows="6" required placeholder="清晰分步骤的回复内容，方便同事直接照着操作..."></textarea>
+                        </div>
+
+                        <div class="form-group">
+                            <label>🖼️ 操作指引配图 <span class="label-hint">（可选，下次回答时一起发给客户看）</span></label>
+                            <div class="attach-dropzone" id="ingestImagesZone" tabindex="0">
+                                <div class="attach-zone-tip">
+                                    <span>点击此处后按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 直接粘贴截图，或拖拽图片到这里，</span>
+                                    <label class="attach-pick-link">
+                                        选择图片文件
+                                        <input type="file" id="ingestImagesFileInput" accept="image/*" multiple hidden />
+                                    </label>
+                                </div>
+                                <div class="attach-grid" id="ingestImagesGrid"></div>
+                            </div>
+                        </div>
+
+                        <div class="form-actions">
+                            <button type="button" class="btn btn-ghost" id="btnResetIngestForm">重置表单</button>
+                            <button type="submit" class="btn btn-success" id="btnSaveIngestCard">💾 保存到知识库</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 3: 知识库管理 & 汇总 ==================== -->
+        <section class="tab-panel" id="panel-manage">
+            <!-- 统计卡片行 -->
+            <div class="stats-row">
+                <div class="stat-card card">
+                    <div class="stat-label">已沉淀运维方案</div>
+                    <div class="stat-value" id="statTotalItems">0</div>
+                    <div class="stat-sub">条标准问答卡</div>
+                </div>
+                <div class="stat-card card">
+                    <div class="stat-label">累计一键秒回</div>
+                    <div class="stat-value text-primary" id="statTotalUses">0</div>
+                    <div class="stat-sub">次免重复打字</div>
+                </div>
+                <div class="stat-card card">
+                    <div class="stat-label">覆盖系统/模块</div>
+                    <div class="stat-value" id="statCategoryCount">0</div>
+                    <div class="stat-sub">个业务分类</div>
+                </div>
+                <div class="stat-card card stat-card-action">
+                    <div>
+                        <div class="stat-label">汇总与复盘输出</div>
+                        <div class="stat-sub" style="margin-top:4px;">把高频问题一键整理成群公告 FAQ 或运维周报</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" id="btnToggleSummaryBox">📊 AI 一键汇总报告</button>
+                </div>
+            </div>
+
+            <!-- AI 一键汇总 FAQ / 周报生成区 -->
+            <div class="card summary-generator hidden" id="summaryGeneratorBox">
+                <div class="card-header-flex">
+                    <div>
+                        <h3 class="section-title">📊 AI 一键汇总 FAQ 清单 / 运维高频答疑复盘</h3>
+                        <p class="section-desc">按被问频次自动提取高频痛点，生成可发到企微大群的自助排查手册，或生成你的运维周报分析。</p>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" id="btnCloseSummaryBox">收起</button>
+                </div>
+                <div class="summary-controls">
+                    <select id="summaryModeSelect">
+                        <option value="faq">📘 生成《常见系统问题自助排查 FAQ》（适合发企微群/文档减少别人问你）</option>
+                        <option value="weekly">📈 生成《运维高频答疑复盘与系统优化建议》（适合写周报/月报）</option>
+                    </select>
+                    <select id="summaryCategorySelect">
+                        <option value="">全部分类</option>
+                    </select>
+                    <select id="summaryTopNSelect">
+                        <option value="10">高频 Top 10</option>
+                        <option value="20" selected>高频 Top 20</option>
+                        <option value="35">高频 Top 35</option>
+                    </select>
+                    <button class="btn btn-primary" id="btnRunSummary">✨ 开始生成</button>
+                    <button class="btn btn-success" id="btnCopySummary">📋 复制 Markdown</button>
+                </div>
+                <textarea id="summaryOutputText" rows="11" placeholder="点击「开始生成」后，DeepSeek 将在此实时输出汇总文档..."></textarea>
+            </div>
+
+            <!-- 列表筛选与数据备份工具栏 -->
+            <div class="card manage-toolbar">
+                <div class="manage-filters">
+                    <select id="manageCategoryFilter">
+                        <option value="">全部分类</option>
+                    </select>
+                    <select id="manageSortFilter">
+                        <option value="frequent">🔥 按被问频次从高到低</option>
+                        <option value="updated">🕒 按最近更新排序</option>
+                        <option value="created">📅 按最早创建排序</option>
+                    </select>
+                    <input type="text" id="manageKeywordFilter" placeholder="在列表中快速过滤关键词..." />
+                </div>
+                <div class="manage-backup-btns">
+                    <a class="btn btn-outline btn-sm" href="api/knowledge/export/markdown" target="_blank">导出 Markdown</a>
+                    <a class="btn btn-outline btn-sm" href="api/knowledge/export/json" target="_blank">备份 JSON</a>
+                    <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+                        导入 JSON
+                        <input type="file" id="importJsonFileInput" accept=".json" hidden />
+                    </label>
+                </div>
+            </div>
+
+            <div class="knowledge-grid" id="manageKnowledgeList"></div>
+        </section>
+    </main>
+
+    <!-- ==================== 弹窗 1: DeepSeek API 设置 ==================== -->
+    <div class="modal-backdrop hidden" id="settingsModal">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3>⚙️ DeepSeek API 与偏好设置</h3>
+                <button class="modal-close" id="btnCloseSettings">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="settingApiKey">DeepSeek API Key <span class="req">*</span></label>
+                    <input type="password" id="settingApiKey" placeholder="输入 sk-...（仅保存在你本机 SQLite 中，不会上传任何第三方）" />
+                    <div class="field-help" id="settingKeyStatusText">未配置密钥</div>
+                </div>
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label for="settingBaseUrl">API Base URL</label>
+                        <input type="text" id="settingBaseUrl" value="https://api.deepseek.com" />
+                    </div>
+                    <div class="form-group">
+                        <label for="settingModelName">模型名称</label>
+                        <input type="text" id="settingModelName" value="deepseek-chat" />
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="settingReplyTone">生成企微回复的默认语气风格</label>
+                    <input type="text" id="settingReplyTone" value="礼貌干练、分步骤说明、方便同事直接照着操作" />
+                </div>
+                <div class="test-result-box hidden" id="testConnResultBox"></div>
+
+                <hr class="modal-divider" />
+
+                <div class="wecom-bots-section">
+                    <div class="wecom-bots-header">
+                        <label style="margin:0;font-weight:700;">🤖 企业微信群机器人管理</label>
+                        <span class="label-hint">支持添加多个群 Webhook 或机器人 Key</span>
+                    </div>
+                    <div class="wecom-bot-list" id="settingsBotList"></div>
+                    <div class="wecom-bot-add-row">
+                        <input type="text" id="newBotName" placeholder="群名称（如：财务答疑群）" style="flex:0.8;" />
+                        <input type="text" id="newBotWebhook" placeholder="Webhook 地址或机器人 key" style="flex:1.5;" />
+                        <button type="button" class="btn btn-outline btn-sm" id="btnAddWeComBot">+ 添加</button>
+                    </div>
+                </div>
+
+                <hr class="modal-divider" />
+
+                <div class="wecom-bots-section">
+                    <div class="wecom-bots-header">
+                        <label style="margin:0;font-weight:700;">⚡ 企微智能机器人（WebSocket 长连接自动答疑）</label>
+                        <span class="label-hint" id="modalAiBotStateText">状态：加载中...</span>
+                    </div>
+                    <label class="checkbox-inline" style="margin-bottom:8px;">
+                        <input type="checkbox" id="settingAiBotEnabled" checked />
+                        <span>启用长连接自动答疑（同事私聊或群里 @机器人 时自动检索并回复）</span>
+                    </label>
+                    <div class="form-row-2">
+                        <div class="form-group">
+                            <label for="settingAiBotId">Bot ID</label>
+                            <input type="text" id="settingAiBotId" placeholder="aib..." />
+                        </div>
+                        <div class="form-group">
+                            <label for="settingAiBotSecret">Secret</label>
+                            <input type="password" id="settingAiBotSecret" placeholder="留空则保持原 Secret 不变" />
+                        </div>
+                    </div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <span class="field-help" id="settingAiBotSecretHint" style="margin:0;"></span>
+                        <div style="display:flex;gap:6px;flex-shrink:0;">
+                            <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearAiBot">🗑️ 删除配置</button>
+                            <button type="button" class="btn btn-outline btn-sm" id="btnReconnectAiBot">🔄 重新连接</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline" id="btnTestApiConn">🔌 测试连通性</button>
+                <div style="flex:1"></div>
+                <button class="btn btn-ghost" id="btnCancelSettings">取消</button>
+                <button class="btn btn-primary" id="btnSaveSettings">保存配置</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 弹窗 2: 编辑单张知识卡 ==================== -->
+    <div class="modal-backdrop hidden" id="editCardModal">
+        <div class="modal-dialog modal-dialog-lg">
+            <div class="modal-header">
+                <h3>✏️ 编辑运维知识卡</h3>
+                <button class="modal-close" id="btnCloseEditModal">&times;</button>
+            </div>
+            <form id="editCardForm">
+                <div class="modal-body">
+                    <input type="hidden" id="editCardId" />
+                    <div class="form-row-2">
+                        <div class="form-group">
+                            <label for="editCardTitle">问题标准标题 <span class="req">*</span></label>
+                            <input type="text" id="editCardTitle" required />
+                        </div>
+                        <div class="form-group">
+                            <label for="editCardCategory">所属系统 / 分类</label>
+                            <input type="text" id="editCardCategory" list="categoryDatalist" />
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editCardKeywords">常见问法 &amp; 报错关键词</label>
+                        <input type="text" id="editCardKeywords" />
+                    </div>
+                    <div class="form-group">
+                        <label for="editCardRootCause">🔒 根因与内部排查备忘</label>
+                        <textarea id="editCardRootCause" rows="3"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label for="editCardReply">💬 对外标准回复话术 <span class="req">*</span></label>
+                        <textarea id="editCardReply" rows="6" required></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label>🖼️ 操作指引配图 <span class="label-hint">（点击框内按 Ctrl+V 粘贴新截图，或拖拽/选择文件）</span></label>
+                        <div class="attach-dropzone" id="editImagesZone" tabindex="0">
+                            <div class="attach-zone-tip">
+                                <span>在此按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴截图，或</span>
+                                <label class="attach-pick-link">
+                                    选择图片文件
+                                    <input type="file" id="editImagesFileInput" accept="image/*" multiple hidden />
+                                </label>
+                            </div>
+                            <div class="attach-grid" id="editImagesGrid"></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-danger-ghost" id="btnDeleteCardInModal">删除此卡片</button>
+                    <div style="flex:1"></div>
+                    <button type="button" class="btn btn-ghost" id="btnCancelEditModal">取消</button>
+                    <button type="submit" class="btn btn-primary">保存修改</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ==================== 弹窗 3: 发送到企业微信群确认弹窗 ==================== -->
+    <div class="modal-backdrop hidden" id="wecomSendModal">
+        <div class="modal-dialog modal-dialog-lg">
+            <div class="modal-header">
+                <h3>📢 发送到企业微信群</h3>
+                <button class="modal-close" id="btnCloseWeComModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="wecomSendKnowledgeId" value="" />
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label for="modalWeComBotSelect">目标企业微信群 <span class="req">*</span></label>
+                        <select id="modalWeComBotSelect"></select>
+                    </div>
+                    <div class="form-group">
+                        <label for="modalWeComMsgType">消息格式</label>
+                        <select id="modalWeComMsgType">
+                            <option value="markdown" selected>Markdown 排版（支持 @提醒）</option>
+                            <option value="text">普通文本（支持 @提醒）</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="modalWeComContent">即将发送的消息内容（发送前可微调）</label>
+                    <textarea id="modalWeComContent" rows="7"></textarea>
+                </div>
+                <div class="form-group hidden" id="modalWeComImagesBox">
+                    <label>🖼️ 附带发送的操作指引配图 <span class="label-hint">（勾选的图片将紧随文字一并发送到群）</span></label>
+                    <div class="card-images-strip" id="modalWeComImagesGrid"></div>
+                </div>
+                <div class="form-group">
+                    <label for="modalWeComMentionTargets">@指定成员 <span class="label-hint">（填手机号或企微账号，多个用逗号/空格分隔）</span></label>
+                    <input type="text" id="modalWeComMentionTargets" placeholder="例如：13800138000, zhangsan（留空则不 @ 指定人）" />
+                </div>
+                <label class="checkbox-inline" id="modalMentionAllWrap">
+                    <input type="checkbox" id="modalWeComMentionAll" />
+                    <span>同时 @所有人（选 Markdown 时会自动附带一条 @提醒）</span>
+                </label>
+            </div>
+            <div class="modal-footer">
+                <div style="flex:1"></div>
+                <button type="button" class="btn btn-ghost" id="btnCancelWeComModal">取消</button>
+                <button type="button" class="btn btn-primary" id="btnConfirmWeComSend">📢 确认发送到企微群</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 全局轻提示 Toast -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <script src="js/app.js?v=2026122104"></script>
+</body>
+</html>
