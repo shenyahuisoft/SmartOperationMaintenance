@@ -131,12 +131,200 @@
         return data;
     }
 
-    function openImageLightbox(srcUrl) {
+    let closeActiveLightbox = null;
+
+    function openImageLightbox(imagesOrUrl, initialIndex = 0) {
+        if (typeof closeActiveLightbox === 'function') {
+            closeActiveLightbox();
+        }
+
+        const rawList = Array.isArray(imagesOrUrl) ? imagesOrUrl : [imagesOrUrl];
+        const urls = rawList
+            .map(item => (typeof item === 'string' ? item : item?.src || item?.url || ''))
+            .filter(Boolean);
+        if (urls.length === 0) return;
+
+        let currentIndex = Math.min(Math.max(0, Number(initialIndex) || 0), urls.length - 1);
+        const hasMultiple = urls.length > 1;
+        const prevActiveEl = document.activeElement;
+
         const overlay = document.createElement('div');
-        overlay.className = 'img-lightbox';
-        overlay.innerHTML = `<img src="${srcUrl}" alt="截图预览" />`;
-        overlay.addEventListener('click', () => overlay.remove());
+        overlay.className = `img-lightbox${hasMultiple ? ' has-multiple' : ''}`;
+        overlay.tabIndex = -1;
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-label', '图片预览');
+
+        overlay.innerHTML = `
+            <div class="img-lightbox-topbar">
+                ${hasMultiple ? `<span class="img-lightbox-counter"></span>` : `<span></span>`}
+                <div class="img-lightbox-actions">
+                    <button type="button" class="img-lightbox-btn img-lightbox-copy" title="复制当前图片到剪贴板">🖼️ 复制配图</button>
+                    <button type="button" class="img-lightbox-btn img-lightbox-close" title="关闭预览 (Esc)" aria-label="关闭预览">&times;</button>
+                </div>
+            </div>
+            ${hasMultiple ? `
+                <button type="button" class="img-lightbox-nav prev" title="上一张 (←)" aria-label="上一张">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                </button>
+            ` : ''}
+            <div class="img-lightbox-stage">
+                <img class="img-lightbox-main" alt="截图预览" />
+            </div>
+            ${hasMultiple ? `
+                <button type="button" class="img-lightbox-nav next" title="下一张 (→)" aria-label="下一张">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                </button>
+                <div class="img-lightbox-thumbs"></div>
+            ` : ''}
+        `;
+
+        const mainImg = overlay.querySelector('.img-lightbox-main');
+        const counterEl = overlay.querySelector('.img-lightbox-counter');
+        const thumbsEl = overlay.querySelector('.img-lightbox-thumbs');
+        const copyBtn = overlay.querySelector('.img-lightbox-copy');
+        const closeBtn = overlay.querySelector('.img-lightbox-close');
+        const prevBtn = overlay.querySelector('.img-lightbox-nav.prev');
+        const nextBtn = overlay.querySelector('.img-lightbox-nav.next');
+
+        let thumbEls = [];
+        if (hasMultiple && thumbsEl) {
+            thumbsEl.addEventListener('click', (e) => e.stopPropagation());
+            thumbEls = urls.map((u, idx) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'img-lightbox-thumb';
+                btn.title = `第 ${idx + 1} 张`;
+                const tImg = document.createElement('img');
+                tImg.src = u;
+                tImg.alt = `缩略图 ${idx + 1}`;
+                btn.appendChild(tImg);
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    goTo(idx);
+                });
+                thumbsEl.appendChild(btn);
+                return btn;
+            });
+        }
+
+        function updateView() {
+            mainImg.src = urls[currentIndex];
+            if (counterEl) {
+                counterEl.textContent = `${currentIndex + 1} / ${urls.length}`;
+            }
+            if (thumbEls.length > 0) {
+                thumbEls.forEach((btn, idx) => {
+                    const active = idx === currentIndex;
+                    btn.classList.toggle('active', active);
+                    if (active) {
+                        btn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+                    }
+                });
+            }
+        }
+
+        function goTo(index) {
+            if (!hasMultiple) return;
+            currentIndex = (index + urls.length) % urls.length;
+            updateView();
+        }
+
+        function onKeyDown(e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                close();
+            } else if (hasMultiple && e.key === 'ArrowLeft') {
+                e.preventDefault();
+                e.stopPropagation();
+                goTo(currentIndex - 1);
+            } else if (hasMultiple && e.key === 'ArrowRight') {
+                e.preventDefault();
+                e.stopPropagation();
+                goTo(currentIndex + 1);
+            }
+        }
+
+        function close() {
+            document.removeEventListener('keydown', onKeyDown, true);
+            if (closeActiveLightbox === close) {
+                closeActiveLightbox = null;
+            }
+            overlay.remove();
+            if (prevActiveEl && typeof prevActiveEl.focus === 'function' && document.contains(prevActiveEl)) {
+                prevActiveEl.focus({ preventScroll: true });
+            }
+        }
+
+        closeActiveLightbox = close;
+
+        if (prevBtn) {
+            prevBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                goTo(currentIndex - 1);
+            });
+        }
+        if (nextBtn) {
+            nextBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                goTo(currentIndex + 1);
+            });
+        }
+        closeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            close();
+        });
+        copyBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            copyImageToClipboard(urls[currentIndex])
+                .then(() => showToast('✓ 已复制配图到剪贴板，可直接去微信/企微 Ctrl+V 粘贴！', 'success'))
+                .catch(err => showToast(err.message, 'error'));
+        });
+
+        let touchStartX = null;
+        let touchStartY = null;
+        overlay.addEventListener('touchstart', (e) => {
+            if (!hasMultiple || e.touches.length !== 1) return;
+            touchStartX = e.touches[0].clientX;
+            touchStartY = e.touches[0].clientY;
+        }, { passive: true });
+        overlay.addEventListener('touchend', (e) => {
+            if (!hasMultiple || touchStartX === null || e.changedTouches.length === 0) return;
+            const dx = e.changedTouches[0].clientX - touchStartX;
+            const dy = e.changedTouches[0].clientY - touchStartY;
+            touchStartX = null;
+            touchStartY = null;
+            if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                goTo(dx < 0 ? currentIndex + 1 : currentIndex - 1);
+            }
+        }, { passive: true });
+
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay || e.target.classList.contains('img-lightbox-stage')) {
+                close();
+            }
+        });
+
+        document.addEventListener('keydown', onKeyDown, true);
         document.body.appendChild(overlay);
+        updateView();
+        overlay.focus({ preventScroll: true });
+    }
+
+    function openImageLightboxFromElement(imgEl) {
+        if (!imgEl) return;
+        const groupEl = imgEl.closest('.card-images-strip, .attach-grid, .ocr-preview-strip');
+        if (groupEl) {
+            const groupImgs = Array.from(groupEl.querySelectorAll('img.zoomable-img, img.ocr-thumb'));
+            const urls = groupImgs.map(el => el.currentSrc || el.src).filter(Boolean);
+            const idx = groupImgs.indexOf(imgEl);
+            if (urls.length > 0) {
+                openImageLightbox(urls, idx >= 0 ? idx : 0);
+                return;
+            }
+        }
+        openImageLightbox(imgEl.currentSrc || imgEl.src);
     }
 
     async function uploadCardImageFile(file) {
@@ -176,12 +364,17 @@
     function renderAttachedImagesGrid(listKey, gridSel) {
         const grid = $(gridSel);
         const list = state[listKey] || [];
-        grid.innerHTML = list.map((img, idx) => `
+        grid.innerHTML = list.map((img, idx) => {
+            const tip = list.length > 1
+                ? `点击放大预览（第 ${idx + 1}/${list.length} 张，支持左右切换）`
+                : '点击放大查看';
+            return `
             <div class="attach-thumb-card">
-                <img src="${escapeHtml(resolveImageUrl(img))}" class="zoomable-img" title="点击放大查看" />
+                <img src="${escapeHtml(resolveImageUrl(img))}" class="zoomable-img" title="${tip}" />
                 <button type="button" class="attach-remove-btn" data-list-key="${listKey}" data-idx="${idx}" title="移除此配图">&times;</button>
             </div>
-        `).join('');
+        `;
+        }).join('');
     }
 
     function bindAttachImageZone(zoneSel, fileInputSel, listKey, gridSel) {
@@ -252,7 +445,6 @@
             <span class="ocr-chip-label">⏳ 正在本地离线提取截图文字...</span>
             <button type="button" class="ocr-chip-remove" title="移除此截图标记">&times;</button>
         `;
-        chip.querySelector('.ocr-thumb').addEventListener('click', () => openImageLightbox(thumbUrl));
         chip.querySelector('.ocr-chip-remove').addEventListener('click', () => {
             URL.revokeObjectURL(thumbUrl);
             chip.remove();
@@ -461,11 +653,14 @@
             const images = item.images || [];
             const imagesHtml = images.length > 0
                 ? `<div class="card-images-strip">
-                    ${images.map(img => {
+                    ${images.map((img, idx) => {
                         const url = escapeHtml(resolveImageUrl(img));
+                        const tip = images.length > 1
+                            ? `点击放大预览（第 ${idx + 1}/${images.length} 张，支持左右切换）`
+                            : '点击放大查看';
                         return `
                             <div class="card-img-item">
-                                <img src="${url}" class="zoomable-img" title="点击放大查看" />
+                                <img src="${url}" class="zoomable-img" title="${tip}" />
                                 <button type="button" class="copy-img-btn" data-img-url="${url}">🖼️ 复制配图</button>
                             </div>
                         `;
@@ -596,11 +791,14 @@
                         state.aiRefImages = collectedImgs;
                         if (collectedImgs.length > 0) {
                             refImagesBar.classList.remove('hidden');
-                            refImagesGrid.innerHTML = collectedImgs.map(img => {
+                            refImagesGrid.innerHTML = collectedImgs.map((img, idx) => {
                                 const url = escapeHtml(resolveImageUrl(img));
+                                const tip = collectedImgs.length > 1
+                                    ? `点击放大预览（第 ${idx + 1}/${collectedImgs.length} 张，支持左右切换）`
+                                    : '点击放大查看';
                                 return `
                                     <div class="card-img-item">
-                                        <img src="${url}" class="zoomable-img" title="点击放大查看" />
+                                        <img src="${url}" class="zoomable-img" title="${tip}" />
                                         <div class="card-img-actions">
                                             <label class="checkbox-inline" style="font-size:11px;">
                                                 <input type="checkbox" class="ai-ref-img-check" value="${escapeHtml(img.fileName)}" checked />
@@ -920,11 +1118,14 @@
             const imgGrid = $('#modalWeComImagesGrid');
             if (imgs.length > 0) {
                 imgBox.classList.remove('hidden');
-                imgGrid.innerHTML = imgs.map(img => {
+                imgGrid.innerHTML = imgs.map((img, idx) => {
                     const url = escapeHtml(resolveImageUrl(img));
+                    const tip = imgs.length > 1
+                        ? `点击放大预览（第 ${idx + 1}/${imgs.length} 张，支持左右切换）`
+                        : '点击放大查看';
                     return `
                         <div class="card-img-item">
-                            <img src="${url}" class="zoomable-img" title="点击放大查看" />
+                            <img src="${url}" class="zoomable-img" title="${tip}" />
                             <label class="checkbox-inline" style="font-size:11.5px;">
                                 <input type="checkbox" class="modal-wecom-img-check" value="${escapeHtml(img.fileName)}" checked />
                                 <span>一并发送</span>
@@ -1193,9 +1394,9 @@
                 openWeComSendModalForCard(sendWeComBtn.dataset.id);
                 return;
             }
-            const zoomImg = e.target.closest('.zoomable-img');
+            const zoomImg = e.target.closest('.zoomable-img, .ocr-thumb');
             if (zoomImg) {
-                openImageLightbox(zoomImg.src);
+                openImageLightboxFromElement(zoomImg);
                 return;
             }
             const copyImgBtn = e.target.closest('.copy-img-btn');
