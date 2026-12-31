@@ -6,13 +6,20 @@ namespace OpsCopilot.Web.Controllers;
 
 [ApiController]
 [Route("api/ocr")]
-public class OcrController(LocalOcrService ocrService) : ControllerBase
+public class OcrController(
+    IOcrService defaultOcrService,
+    WinRtOcrService winRtOcrService,
+    LocalOcrService localOcrService,
+    PaddleOcrService paddleOcrService) : ControllerBase
 {
     private const long MaxImageBytes = 15 * 1024 * 1024; // 15 MB
 
     [HttpPost("upload")]
     [RequestSizeLimit(MaxImageBytes)]
-    public async Task<ActionResult<OcrRecognizeResponse>> UploadImage(IFormFile? file, CancellationToken ct)
+    public async Task<ActionResult<OcrRecognizeResponse>> UploadImage(
+        IFormFile? file,
+        [FromQuery] string? mode = null,
+        CancellationToken ct = default)
     {
         if (file is null || file.Length == 0)
             return BadRequest(new { message = "未检测到上传的图片文件" });
@@ -26,7 +33,7 @@ public class OcrController(LocalOcrService ocrService) : ControllerBase
 
         try
         {
-            var result = await ocrService.RecognizeBytesAsync(ms.ToArray(), ext, ct);
+            var result = await ResolveOcrService(mode).RecognizeBytesAsync(ms.ToArray(), ext, ct);
             return Ok(result);
         }
         catch (Exception ex)
@@ -37,7 +44,10 @@ public class OcrController(LocalOcrService ocrService) : ControllerBase
 
     [HttpPost("base64")]
     [RequestSizeLimit(20 * 1024 * 1024)]
-    public async Task<ActionResult<OcrRecognizeResponse>> RecognizeBase64([FromBody] OcrBase64Request req, CancellationToken ct)
+    public async Task<ActionResult<OcrRecognizeResponse>> RecognizeBase64(
+        [FromBody] OcrBase64Request req,
+        [FromQuery] string? mode = null,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(req.ImageBase64))
             return BadRequest(new { message = "图片数据为空" });
@@ -52,7 +62,7 @@ public class OcrController(LocalOcrService ocrService) : ControllerBase
             }
 
             var bytes = Convert.FromBase64String(b64);
-            var result = await ocrService.RecognizeBytesAsync(bytes, ".png", ct);
+            var result = await ResolveOcrService(mode).RecognizeBytesAsync(bytes, ".png", ct);
             return Ok(result);
         }
         catch (FormatException)
@@ -64,4 +74,12 @@ public class OcrController(LocalOcrService ocrService) : ControllerBase
             return BadRequest(new { message = ex.Message });
         }
     }
+
+    private IOcrService ResolveOcrService(string? mode) => mode?.Trim().ToLowerInvariant() switch
+    {
+        "paddle" or "ppocr" => paddleOcrService,
+        "winrt" => winRtOcrService,
+        "powershell" or "ps" => localOcrService,
+        _ => defaultOcrService
+    };
 }

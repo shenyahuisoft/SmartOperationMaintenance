@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.RegularExpressions;
 using OpsCopilot.Web.Models;
 
 namespace OpsCopilot.Web.Services;
@@ -8,7 +7,7 @@ namespace OpsCopilot.Web.Services;
 /// <summary>
 /// 本地免费离线中文 OCR 服务：驻留式调用 Windows 原生 Windows.Media.Ocr 引擎（零 NuGet 额外依赖、数据不出本机）
 /// </summary>
-public partial class LocalOcrService : IDisposable
+public class LocalOcrService : IOcrService, IDisposable
 {
     private readonly string _workerScriptPath;
     private readonly string _tempDir;
@@ -70,7 +69,7 @@ public partial class LocalOcrService : IDisposable
                 var parts = respLine.Split(':', 3);
                 var lineCount = parts.Length > 1 && int.TryParse(parts[1], out var lc) ? lc : 0;
                 var rawText = parts.Length > 2 ? DecodeBase64OrRaw(parts[2]) : string.Empty;
-                var cleanedText = NormalizeChineseOcrSpacing(rawText);
+                var cleanedText = OcrTextNormalizer.NormalizeChineseOcrSpacing(rawText);
 
                 sw.Stop();
                 return new OcrRecognizeResponse
@@ -129,21 +128,6 @@ public partial class LocalOcrService : IDisposable
         _logger.LogInformation("本地离线 OCR 引擎已就绪：{Engine}", _engineDisplayName);
     }
 
-    /// <summary>
-    /// Windows.Media.Ocr 默认会在相邻中文字符间插入空格，这里自动合并中文之间的多余空格，同时保留英文单词与数字之间的正常空格
-    /// </summary>
-    private static string NormalizeChineseOcrSpacing(string input)
-    {
-        if (string.IsNullOrWhiteSpace(input)) return string.Empty;
-
-        // 1. 消除相邻中文字符/中文标点之间的空格
-        var s = CjkToCjkSpaceRegex().Replace(input, "");
-        // 2. 消除中文与英文/数字交界处的多余空格
-        s = CjkToAsciiSpaceRegex().Replace(s, "");
-        s = AsciiToCjkSpaceRegex().Replace(s, "");
-        return s.Trim();
-    }
-
     private static string DecodeBase64OrRaw(string b64)
     {
         if (string.IsNullOrEmpty(b64)) return string.Empty;
@@ -183,13 +167,4 @@ public partial class LocalOcrService : IDisposable
         _lock.Dispose();
         GC.SuppressFinalize(this);
     }
-
-    [GeneratedRegex(@"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])[ \t]+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])")]
-    private static partial Regex CjkToCjkSpaceRegex();
-
-    [GeneratedRegex(@"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])[ \t]+(?=[A-Za-z0-9])")]
-    private static partial Regex CjkToAsciiSpaceRegex();
-
-    [GeneratedRegex(@"(?<=[A-Za-z0-9])[ \t]+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])")]
-    private static partial Regex AsciiToCjkSpaceRegex();
 }

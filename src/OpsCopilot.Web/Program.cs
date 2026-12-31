@@ -30,6 +30,18 @@ builder.Services.AddSingleton<AppProfileService>();
 builder.Services.AddSingleton<SqliteConnectionFactory>();
 builder.Services.AddSingleton<DbInitializer>();
 builder.Services.AddSingleton<LocalOcrService>();
+builder.Services.AddSingleton<WinRtOcrService>();
+builder.Services.AddSingleton<PaddleOcrService>();
+builder.Services.AddSingleton<IOcrService>(sp =>
+{
+    var mode = builder.Configuration["OcrMode"]?.Trim().ToLowerInvariant();
+    return mode switch
+    {
+        "powershell" or "ps" => sp.GetRequiredService<LocalOcrService>(),
+        "winrt" => sp.GetRequiredService<WinRtOcrService>(),
+        _ => sp.GetRequiredService<PaddleOcrService>()
+    };
+});
 builder.Services.AddScoped<KnowledgeRepository>();
 builder.Services.AddScoped<SettingsRepository>();
 builder.Services.AddScoped<WeComBotRepository>();
