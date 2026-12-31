@@ -11,7 +11,18 @@
         weComBots: [],
         ingestImages: [],
         editImages: [],
-        aiRefImages: []
+        aiRefImages: [],
+        dataSources: [],
+        playbooks: [],
+        pbEditSteps: [],
+        agentCurrentSteps: [],
+        agentHistoryRuns: [],
+        historySelectedIds: new Set(),
+        kbRefTarget: null,
+        kbRefResults: [],
+        kbRefTimer: null,
+        agentRunId: null,
+        agentAbortController: null
     };
 
     const $ = (sel) => document.querySelector(sel);
@@ -77,11 +88,12 @@
         return data;
     }
 
-    async function consumeSseStream(url, bodyObj, onEvent) {
+    async function consumeSseStream(url, bodyObj, onEvent, signal = null) {
         const resp = await fetch(resolveAppUrl(url), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(bodyObj)
+            body: JSON.stringify(bodyObj),
+            signal
         });
         if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
@@ -430,11 +442,15 @@
     /**
      * 处理粘贴/拖拽/选中的截图文件，调用本地离线 OCR 并将文字写入对应文本框
      * @param {File|Blob} imageFile
-     * @param {'search'|'ingest'} targetMode
+     * @param {'search'|'ingest'|'agent'} targetMode
      */
     async function processOcrImageFile(imageFile, targetMode) {
-        const strip = targetMode === 'search' ? $('#searchOcrStrip') : $('#ingestOcrStrip');
-        const textarea = targetMode === 'search' ? $('#searchInput') : $('#rawChatInput');
+        const strip = targetMode === 'search'
+            ? $('#searchOcrStrip')
+            : targetMode === 'agent' ? $('#agentOcrStrip') : $('#ingestOcrStrip');
+        const textarea = targetMode === 'search'
+            ? $('#searchInput')
+            : targetMode === 'agent' ? $('#agentQuestionInput') : $('#rawChatInput');
 
         strip.classList.remove('hidden');
         const thumbUrl = URL.createObjectURL(imageFile);
@@ -472,6 +488,11 @@
                 textarea.value = cur ? `${cur}\n${extracted}` : extracted;
                 runInstantSearch();
                 showToast('✓ 已离线提取截图报错并自动匹配本地知识库！', 'success');
+            } else if (targetMode === 'agent') {
+                const cur = textarea.value.trim();
+                textarea.value = cur ? `${cur}\n\n【截图识别内容】：\n${extracted}` : `【截图识别内容】：\n${extracted}`;
+                textarea.focus();
+                showToast('✓ 已离线提取截图内容，可直接点「开始智能排查」', 'success');
             } else {
                 const block = `\n【企微截图文字】：\n${extracted}\n`;
                 const start = textarea.selectionStart ?? textarea.value.length;
@@ -573,6 +594,10 @@
         } else if (tabName === 'manage') {
             loadStatsAndCategories();
             loadManageList();
+        } else if (tabName === 'agent') {
+            loadDataSources();
+            loadPlaybooks();
+            loadAgentRunsHistory();
         }
     }
 
@@ -587,6 +612,7 @@
 
             state.categories = stats.categories.map(c => c.category);
             renderCategoryControls();
+            renderAgentSystemDatalist();
         } catch (err) {
             console.error(err);
         }
@@ -1287,11 +1313,12 @@
             btn.addEventListener('click', () => switchTab(btn.dataset.tab));
         });
 
-        // 全局快捷键 Alt+1/2/3
+        // 全局快捷键 Alt+1/2/3/4
         document.addEventListener('keydown', (e) => {
             if (e.altKey && e.key === '1') { e.preventDefault(); switchTab('search'); $('#searchInput').focus(); }
             if (e.altKey && e.key === '2') { e.preventDefault(); switchTab('ingest'); $('#rawChatInput').focus(); }
             if (e.altKey && e.key === '3') { e.preventDefault(); switchTab('manage'); }
+            if (e.altKey && e.key === '4') { e.preventDefault(); switchTab('agent'); $('#agentQuestionInput').focus(); }
         });
 
         // 搜索输入防抖即时搜 + Ctrl+Enter AI 拟答
@@ -1306,9 +1333,10 @@
             }
         });
 
-        // 绑定搜索框与聊天收录框的 Ctrl+V 截图粘贴、拖拽、选图离线 OCR
+        // 绑定搜索框、聊天收录框与智能排查框的 Ctrl+V 截图粘贴、拖拽、选图离线 OCR
         bindImageDropAndPaste('#searchInput', '#searchDropZone', '#searchImageFileInput', 'search');
         bindImageDropAndPaste('#rawChatInput', '#ingestDropZone', '#ingestImageFileInput', 'ingest');
+        bindImageDropAndPaste('#agentQuestionInput', '#agentDropZone', '#agentImageFileInput', 'agent');
         // 绑定知识卡操作指引配图区（Ctrl+V 贴图/拖拽/选图直接挂载）
         bindAttachImageZone('#ingestImagesZone', '#ingestImagesFileInput', 'ingestImages', '#ingestImagesGrid');
         bindAttachImageZone('#editImagesZone', '#editImagesFileInput', 'editImages', '#editImagesGrid');
@@ -1726,6 +1754,1274 @@
                 btn.disabled = false;
                 btn.textContent = '📢 确认发送到企微群';
             }
+        });
+
+        bindAgentEvents();
+    }
+
+    // ==================== TAB 4: 智能排查 Agent 与数据源 ====================
+    async function loadDataSources() {
+        try {
+            state.dataSources = await apiJson('/api/datasources');
+            renderDataSourceSelect();
+            renderDataSourceList();
+            renderAgentSystemDatalist();
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function renderAgentSystemDatalist() {
+        const dl = $('#agentSystemDatalist');
+        if (!dl) return;
+        const set = new Set();
+        (state.categories || []).forEach(c => { if (c) set.add(c); });
+        (state.dataSources || []).forEach(ds => { if (ds.name) set.add(ds.name); });
+        dl.innerHTML = Array.from(set).map(s => `<option value="${escapeHtml(s)}"></option>`).join('');
+    }
+
+    function renderDataSourceSelect() {
+        const sel = $('#agentDataSourceSelect');
+        if (!sel) return;
+        const prev = sel.value;
+        if (state.dataSources.length === 0) {
+            sel.innerHTML = '<option value="">请先配置业务数据源</option>';
+            return;
+        }
+        sel.innerHTML = '<option value="">-- 请选择业务数据库（必选） --</option>' +
+            state.dataSources.map(ds =>
+                `<option value="${ds.id}">[${escapeHtml(ds.environment)}] ${escapeHtml(ds.name)}${ds.database ? ' · ' + escapeHtml(ds.database) : ''}</option>`
+            ).join('');
+        if (prev && state.dataSources.some(d => String(d.id) === prev)) {
+            sel.value = prev;
+        } else {
+            sel.value = '';
+        }
+    }
+
+    function renderDataSourceList() {
+        const box = $('#dataSourceList');
+        if (!box) return;
+        if (state.dataSources.length === 0) {
+            box.innerHTML = '<div class="empty-state" style="padding:18px;">暂未配置业务数据源，请在下方填写 SQL Server 只读连接串。</div>';
+            return;
+        }
+        box.innerHTML = state.dataSources.map(ds => `
+            <div class="ds-item">
+                <div class="ds-item-info">
+                    <div class="ds-item-title">
+                        <span>${escapeHtml(ds.name)}</span>
+                        <span class="badge badge-cat">${escapeHtml(ds.environment)}</span>
+                        ${ds.isDefault ? '<span class="badge badge-ok">默认</span>' : ''}
+                    </div>
+                    <div class="ds-item-meta">${escapeHtml(ds.server || '-')} / ${escapeHtml(ds.database || '-')} · 账号：${escapeHtml(ds.userId || '-')}${ds.allowedLinkedServers ? ` · 跨库白名单：${escapeHtml(ds.allowedLinkedServers)}` : ''}</div>
+                    ${ds.description ? `<div class="ds-item-meta" style="white-space:pre-wrap;">${escapeHtml(ds.description)}</div>` : ''}
+                </div>
+                <div class="ds-item-actions">
+                    <button type="button" class="btn btn-outline btn-sm btn-ds-test" data-id="${ds.id}">测试</button>
+                    <button type="button" class="btn btn-outline btn-sm btn-ds-edit" data-id="${ds.id}">编辑</button>
+                    <button type="button" class="btn btn-danger-ghost btn-sm btn-ds-del" data-id="${ds.id}">删除</button>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function resetDataSourceForm() {
+        $('#dsEditId').value = '';
+        $('#dsFormTitle').textContent = '添加业务数据源';
+        $('#dsName').value = '';
+        $('#dsEnv').value = '生产';
+        $('#dsConnStr').value = '';
+        $('#dsLinkedServers').value = '';
+        $('#dsDesc').value = '';
+        $('#dsIsDefault').checked = state.dataSources.length === 0;
+        $('#btnCancelDsEdit').classList.add('hidden');
+        $('#dsTestResultBox').className = 'test-result-box hidden';
+    }
+
+    function setAgentStatus(dotClass, text) {
+        $('#agentRunDot').className = `agent-dot ${dotClass}`;
+        $('#agentRunStatusText').textContent = text;
+    }
+
+    function renderAgentTableHtml(display) {
+        const cols = display.columns || [];
+        const rows = display.rows || [];
+        if (cols.length === 0) return '<div class="agent-step-summary" style="margin-top:6px;">无返回列</div>';
+        const ths = cols.map(c => `<th title="${escapeHtml(c)}">${escapeHtml(c)}</th>`).join('');
+        const trs = rows.slice(0, 100).map(r =>
+            `<tr>${r.map(v => `<td title="${escapeHtml(v ?? 'NULL')}">${v === null || v === undefined ? '<span style="color:#94a3b8;">NULL</span>' : escapeHtml(v)}</td>`).join('')}</tr>`
+        ).join('');
+        const tip = rows.length > 100 ? `<div class="agent-step-summary" style="padding:6px 8px;">仅展示前 100 行（共 ${rows.length} 行）</div>` : '';
+        return `<div class="agent-table-wrap"><table class="agent-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>${tip}</div>`;
+    }
+
+    function renderToolDisplayHtml(display) {
+        if (!display) return '';
+        if (display.kind === 'table') return renderAgentTableHtml(display);
+        if (display.kind === 'code') return `<pre class="agent-code-pre">${escapeHtml(display.text || '')}</pre>`;
+        if (display.kind === 'cards' && Array.isArray(display.items)) {
+            return `<div class="refs-chips" style="margin-top:6px;">${display.items.map(it =>
+                `<span class="ref-chip">[${escapeHtml(it.category)}] ${escapeHtml(it.title)}</span>`).join('')}</div>`;
+        }
+        return '';
+    }
+
+    function appendAgentUserNote(content) {
+        const tl = $('#agentTimeline');
+        tl.classList.remove('hidden');
+        const div = document.createElement('div');
+        div.className = 'agent-step user-note';
+        div.innerHTML = `<div class="agent-step-title">👤 补充条件</div><div style="margin-top:4px;white-space:pre-wrap;">${escapeHtml(content)}</div>`;
+        tl.appendChild(div);
+        div.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function appendAgentThought(step, content) {
+        const tl = $('#agentTimeline');
+        tl.classList.remove('hidden');
+        const div = document.createElement('div');
+        div.className = 'agent-step thought';
+        div.innerHTML = `<div class="agent-step-title">💭 第 ${step} 步思路</div><div style="margin-top:4px;white-space:pre-wrap;">${escapeHtml(content)}</div>`;
+        tl.appendChild(div);
+        div.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function ensureStepCard(stepId, title, args) {
+        const tl = $('#agentTimeline');
+        tl.classList.remove('hidden');
+        const domId = `agent-step-${stepId}`;
+        let el = document.getElementById(domId);
+        if (!el) {
+            el = document.createElement('div');
+            el.id = domId;
+            el.className = 'agent-step';
+            el.innerHTML = `
+                <div class="agent-step-head">
+                    <div class="agent-step-title">
+                        <span class="agent-step-badge" data-role="badge">执行中</span>
+                        <span data-role="title">${escapeHtml(title)}</span>
+                    </div>
+                    <div style="display:flex;align-items:center;">
+                        <span class="agent-step-summary" data-role="summary">步骤 ${escapeHtml(stepId)}</span>
+                        <span class="agent-step-ops hidden" data-role="ops">
+                            <button type="button" class="step-icon-btn btn-rerun-agent-step hidden" title="重新执行此步骤 SQL">🔄 重跑</button>
+                            <button type="button" class="step-icon-btn btn-edit-agent-step" title="修改此步骤">✏️</button>
+                            <button type="button" class="step-icon-btn del btn-del-agent-step" title="删除此步骤">🗑️</button>
+                        </span>
+                    </div>
+                </div>
+                ${args ? `<div class="agent-step-args" data-role="args">${escapeHtml(args)}</div>` : '<div class="agent-step-args hidden" data-role="args"></div>'}
+                <div data-role="confirm"></div>
+                <div data-role="result"></div>
+            `;
+            tl.appendChild(el);
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        return el;
+    }
+
+    function showSqlConfirmInStep(stepId, sql, purpose) {
+        const el = ensureStepCard(stepId, '执行 SQL', '');
+        el.classList.add('confirm-pending');
+        const badge = el.querySelector('[data-role="badge"]');
+        badge.className = 'agent-step-badge wait';
+        badge.textContent = '待人工确认';
+
+        const box = el.querySelector('[data-role="confirm"]');
+        box.innerHTML = `
+            <div class="agent-confirm-box">
+                <div class="agent-confirm-purpose">⚠️ 排查目的：${escapeHtml(purpose || '查询取证')}</div>
+                <textarea class="agent-sql-editor" rows="5">${escapeHtml(sql)}</textarea>
+                <div class="agent-confirm-actions">
+                    <button type="button" class="btn btn-primary btn-sm" data-action="approve">▶ 确认执行只读 SQL</button>
+                    <input type="text" class="agent-confirm-reason" placeholder="跳过原因（可选，将反馈给 Agent 换思路）" />
+                    <button type="button" class="btn btn-ghost btn-sm" data-action="reject">跳过</button>
+                </div>
+            </div>
+        `;
+
+        const approveBtn = box.querySelector('[data-action="approve"]');
+        const rejectBtn = box.querySelector('[data-action="reject"]');
+        const sqlEditor = box.querySelector('.agent-sql-editor');
+        const reasonInput = box.querySelector('.agent-confirm-reason');
+
+        const submit = async (approve) => {
+            approveBtn.disabled = true;
+            rejectBtn.disabled = true;
+            try {
+                await apiJson(`/api/agent/${state.agentRunId}/confirm`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        stepId,
+                        approve,
+                        sql: approve ? sqlEditor.value : null,
+                        reason: approve ? null : reasonInput.value.trim()
+                    })
+                });
+            } catch (err) {
+                showToast(err.message, 'error');
+                approveBtn.disabled = false;
+                rejectBtn.disabled = false;
+            }
+        };
+
+        approveBtn.addEventListener('click', () => submit(true));
+        rejectBtn.addEventListener('click', () => submit(false));
+        setAgentStatus('waiting', '等待你确认 SQL 后继续执行...');
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    async function runAgentDiagnosis(continueOpts = null) {
+        const systemName = $('#agentSystemInput').value.trim();
+        if (!systemName) {
+            showToast('请先输入或选择需要排查哪个系统', 'error');
+            $('#agentSystemInput').focus();
+            return;
+        }
+        const question = continueOpts?.question || $('#agentQuestionInput').value.trim();
+        if (!question) {
+            showToast('请先输入要排查的问题或单号', 'error');
+            $('#agentQuestionInput').focus();
+            return;
+        }
+        const dsId = Number($('#agentDataSourceSelect').value) || null;
+        if (!dsId) {
+            if (state.dataSources.length === 0) {
+                showToast('请先点击右上角「数据源设置」添加 SQL Server 只读库', 'error');
+                $('#dataSourceModal').classList.remove('hidden');
+            } else {
+                showToast('请先选择需要连接的业务数据库', 'error');
+                $('#agentDataSourceSelect').focus();
+            }
+            return;
+        }
+
+        if (state.agentAbortController) {
+            state.agentAbortController.abort();
+        }
+        state.agentAbortController = new AbortController();
+        const continueFromRunId = continueOpts?.continueFromRunId || null;
+        if (!continueFromRunId) {
+            state.agentRunId = null;
+            state.agentCurrentSteps = [];
+            $('#agentTimeline').innerHTML = '';
+        }
+
+        const playbookId = Number($('#agentPlaybookSelect').value) || null;
+
+        $('#agentTimeline').classList.remove('hidden');
+        $('#agentFollowUpBar').classList.remove('hidden');
+        $('#agentStepsActionBar').classList.add('hidden');
+        $('#agentFinalPanel').classList.add('hidden');
+        $('#agentFinalText').value = '';
+        $('#btnStartAgent').disabled = true;
+        $('#btnStopAgent').classList.remove('hidden');
+        setAgentStatus('running', '正在连接 DeepSeek 与业务库...');
+
+        try {
+            await consumeSseStream('/api/agent/run-stream', { systemName, question, dataSourceId: dsId, playbookId, continueFromRunId }, (evt) => {
+                if (evt.type === 'run') {
+                    state.agentRunId = evt.runId;
+                    $('#agentStepsActionBar').classList.remove('hidden');
+                    setAgentStatus('running', `排查中 · [${evt.systemName || systemName}] · ${evt.dataSource}`);
+                } else if (evt.type === 'thinking') {
+                    setAgentStatus('running', `第 ${evt.step} 步：Agent 正在分析...`);
+                } else if (evt.type === 'thought') {
+                    appendAgentThought(evt.step, evt.content);
+                } else if (evt.type === 'user_note') {
+                    appendAgentUserNote(evt.content);
+                } else if (evt.type === 'tool_call') {
+                    ensureStepCard(evt.stepId, evt.title || evt.tool, evt.args);
+                } else if (evt.type === 'confirm_required') {
+                    showSqlConfirmInStep(evt.stepId, evt.sql, evt.purpose);
+                } else if (evt.type === 'confirm_resolved') {
+                    const el = document.getElementById(`agent-step-${evt.stepId}`);
+                    if (el) {
+                        el.classList.remove('confirm-pending');
+                        const badge = el.querySelector('[data-role="badge"]');
+                        if (badge) {
+                            badge.className = 'agent-step-badge';
+                            badge.textContent = evt.approved ? '执行 SQL 中...' : '已跳过';
+                        }
+                        const box = el.querySelector('[data-role="confirm"]');
+                        if (box) box.innerHTML = '';
+                    }
+                    if (evt.approved) setAgentStatus('running', '正在执行只读 SQL...');
+                } else if (evt.type === 'tool_result') {
+                    const el = ensureStepCard(evt.stepId, evt.tool, '');
+                    el.classList.remove('confirm-pending');
+                    const badge = el.querySelector('[data-role="badge"]');
+                    badge.className = `agent-step-badge ${evt.ok ? 'ok' : 'err'}`;
+                    badge.textContent = evt.ok ? '完成' : '未通过/失败';
+                    el.querySelector('[data-role="summary"]').textContent = evt.summary || '';
+
+                    if (evt.stepDbId) {
+                        el.dataset.stepDbId = String(evt.stepDbId);
+                        el.querySelector('[data-role="ops"]')?.classList.remove('hidden');
+                        if (evt.sql) el.querySelector('.btn-rerun-agent-step')?.classList.remove('hidden');
+                        state.agentCurrentSteps.push({
+                            id: evt.stepDbId,
+                            stepId: evt.stepId,
+                            toolName: evt.tool,
+                            summary: evt.summary || '',
+                            sqlText: evt.sql || '',
+                            arguments: el.querySelector('[data-role="args"]')?.textContent || '',
+                            ok: !!evt.ok
+                        });
+                    }
+
+                    const resBox = el.querySelector('[data-role="result"]');
+                    const sqlHtml = evt.sql ? `<pre class="agent-code-pre">${escapeHtml(evt.sql)}</pre>` : '';
+                    const dispHtml = renderToolDisplayHtml(evt.display);
+                    if (sqlHtml || dispHtml) {
+                        resBox.innerHTML = `<details class="agent-step-body" ${evt.tool === 'execute_sql' && evt.ok ? 'open' : ''}><summary>查看结果详情</summary>${sqlHtml}${dispHtml}</details>`;
+                    }
+                } else if (evt.type === 'final') {
+                    $('#agentFinalPanel').classList.remove('hidden');
+                    $('#agentFinalText').value = evt.content || '';
+                    $('#agentFinalMeta').textContent = `Run ID: ${state.agentRunId || '-'}`;
+                    setAgentStatus('done', '排查完成');
+                } else if (evt.type === 'error') {
+                    setAgentStatus('error', `排查出错：${evt.message}`);
+                    showToast(evt.message, 'error');
+                } else if (evt.type === 'done') {
+                    if ($('#agentRunDot').classList.contains('running')) {
+                        setAgentStatus('done', '排查结束');
+                    }
+                }
+            }, state.agentAbortController.signal);
+        } catch (err) {
+            if (err.name === 'AbortError') {
+                setAgentStatus('idle', '已手动停止排查');
+            } else {
+                setAgentStatus('error', err.message);
+                showToast(err.message, 'error');
+            }
+        } finally {
+            state.agentAbortController = null;
+            $('#btnStartAgent').disabled = false;
+            $('#btnStopAgent').classList.add('hidden');
+            loadAgentRunsHistory();
+        }
+    }
+
+    function bindAgentEvents() {
+        $('#btnStartAgent').addEventListener('click', () => runAgentDiagnosis());
+        $('#agentQuestionInput').addEventListener('keydown', (e) => {
+            if (e.ctrlKey && e.key === 'Enter') {
+                e.preventDefault();
+                runAgentDiagnosis();
+            }
+        });
+        $('#btnStopAgent').addEventListener('click', () => {
+            if (state.agentAbortController) state.agentAbortController.abort();
+        });
+        $('#btnClearAgent').addEventListener('click', () => {
+            state.agentRunId = null;
+            state.agentCurrentSteps = [];
+            $('#agentTimeline').innerHTML = '';
+            $('#agentTimeline').classList.add('hidden');
+            $('#agentFollowUpBar').classList.add('hidden');
+            $('#agentStepsActionBar').classList.add('hidden');
+            $('#agentFinalPanel').classList.add('hidden');
+            $('#agentHistorySelect').value = '';
+            setAgentStatus('idle', '已清空方案（保留原问题，可直接重新排查或微调后重跑）');
+        });
+
+        const sendFollowUp = async () => {
+            const msg = $('#agentFollowUpInput').value.trim();
+            if (!msg) return showToast('请输入需要补充的条件或引导', 'error');
+            $('#agentFollowUpInput').value = '';
+
+            if (state.agentAbortController && state.agentRunId) {
+                try {
+                    await apiJson(`/api/agent/${encodeURIComponent(state.agentRunId)}/message`, {
+                        method: 'POST',
+                        body: JSON.stringify({ message: msg })
+                    });
+                    showToast('✓ 已发送补充条件给 Agent，将在下一步生效', 'success');
+                } catch (err) {
+                    showToast(err.message, 'error');
+                }
+            } else if (state.agentRunId) {
+                appendAgentUserNote(msg);
+                await runAgentDiagnosis({ question: msg, continueFromRunId: state.agentRunId });
+            } else {
+                showToast('请先开始一次排查', 'error');
+            }
+        };
+        $('#btnSendFollowUp').addEventListener('click', sendFollowUp);
+        $('#agentFollowUpInput').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                sendFollowUp();
+            }
+        });
+        $('#btnPasteAgentQuestion').addEventListener('click', async () => {
+            try {
+                if (navigator.clipboard && navigator.clipboard.read) {
+                    const items = await navigator.clipboard.read();
+                    let handledImage = false;
+                    for (const item of items) {
+                        const imgType = item.types.find(t => t.startsWith('image/'));
+                        if (imgType) {
+                            const blob = await item.getType(imgType);
+                            processOcrImageFile(blob, 'agent');
+                            handledImage = true;
+                        }
+                    }
+                    if (handledImage) return;
+                }
+                const text = await navigator.clipboard.readText();
+                if (text) {
+                    const cur = $('#agentQuestionInput').value.trim();
+                    $('#agentQuestionInput').value = cur ? `${cur}\n${text}` : text;
+                }
+            } catch {
+                $('#agentQuestionInput').focus();
+                showToast('请在输入框内按 Ctrl + V 粘贴文字或截图', 'info');
+            }
+        });
+
+        $('#btnCopyAgentFinal').addEventListener('click', async () => {
+            const text = $('#agentFinalText').value.trim();
+            if (!text) return;
+            await copyToClipboard(text);
+            showToast('✓ 已复制排查报告', 'success');
+        });
+
+        $('#btnSaveAgentToKb').addEventListener('click', () => {
+            const sys = $('#agentSystemInput').value.trim();
+            const q = $('#agentQuestionInput').value.trim();
+            const report = $('#agentFinalText').value.trim();
+            switchTab('ingest');
+            $('#rawChatInput').value = `${sys ? `【所属系统】${sys}\n` : ''}【排查问题】\n${q}\n\n【Agent 排查报告】\n${report}`;
+            if (sys) $('#cardCategory').value = sys;
+            showToast('已填入随手收录原文区，可点「AI 自动提炼成知识卡」生成标准卡片', 'info');
+        });
+
+        // 数据源管理弹窗
+        const closeDs = () => $('#dataSourceModal').classList.add('hidden');
+        $('#btnOpenDataSources').addEventListener('click', async () => {
+            await loadDataSources();
+            resetDataSourceForm();
+            $('#dataSourceModal').classList.remove('hidden');
+        });
+        $('#btnCloseDsModal').addEventListener('click', closeDs);
+        $('#btnCloseDsFooter').addEventListener('click', closeDs);
+        $('#btnCancelDsEdit').addEventListener('click', resetDataSourceForm);
+
+        $('#btnTestDsConn').addEventListener('click', async () => {
+            const box = $('#dsTestResultBox');
+            box.className = 'test-result-box';
+            box.textContent = '正在测试 SQL Server 连接与权限...';
+            try {
+                const editId = $('#dsEditId').value;
+                const res = await apiJson('/api/datasources/test', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        id: editId ? Number(editId) : null,
+                        connectionString: $('#dsConnStr').value.trim()
+                    })
+                });
+                box.className = `test-result-box ${res.success ? 'ok' : 'err'}`;
+                box.textContent = `${res.message} (${res.elapsedMs} ms)`;
+            } catch (err) {
+                box.className = 'test-result-box err';
+                box.textContent = err.message;
+            }
+        });
+
+        $('#btnSaveDs').addEventListener('click', async () => {
+            const editId = $('#dsEditId').value;
+            const payload = {
+                name: $('#dsName').value.trim(),
+                environment: $('#dsEnv').value,
+                connectionString: $('#dsConnStr').value.trim(),
+                allowedLinkedServers: $('#dsLinkedServers').value.trim(),
+                description: $('#dsDesc').value.trim(),
+                isDefault: $('#dsIsDefault').checked
+            };
+            if (!payload.name) return showToast('请填写数据源名称', 'error');
+            if (!editId && !payload.connectionString) return showToast('请填写 SQL Server 连接字符串', 'error');
+
+            try {
+                if (editId) {
+                    await apiJson(`/api/datasources/${editId}`, { method: 'PUT', body: JSON.stringify(payload) });
+                    showToast('✓ 数据源已更新', 'success');
+                } else {
+                    await apiJson('/api/datasources', { method: 'POST', body: JSON.stringify(payload) });
+                    showToast('✓ 数据源已添加', 'success');
+                }
+                await loadDataSources();
+                resetDataSourceForm();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        $('#dataSourceList').addEventListener('click', async (e) => {
+            const testBtn = e.target.closest('.btn-ds-test');
+            if (testBtn) {
+                const box = $('#dsTestResultBox');
+                box.className = 'test-result-box';
+                box.textContent = '正在测试连接...';
+                try {
+                    const res = await apiJson('/api/datasources/test', {
+                        method: 'POST',
+                        body: JSON.stringify({ id: Number(testBtn.dataset.id), connectionString: '' })
+                    });
+                    box.className = `test-result-box ${res.success ? 'ok' : 'err'}`;
+                    box.textContent = `${res.message} (${res.elapsedMs} ms)`;
+                } catch (err) {
+                    box.className = 'test-result-box err';
+                    box.textContent = err.message;
+                }
+                return;
+            }
+            const editBtn = e.target.closest('.btn-ds-edit');
+            if (editBtn) {
+                const ds = state.dataSources.find(d => String(d.id) === editBtn.dataset.id);
+                if (!ds) return;
+                $('#dsEditId').value = ds.id;
+                $('#dsFormTitle').textContent = `编辑数据源：${ds.name}`;
+                $('#dsName').value = ds.name;
+                $('#dsEnv').value = ds.environment;
+                $('#dsConnStr').value = '';
+                $('#dsLinkedServers').value = ds.allowedLinkedServers || '';
+                $('#dsDesc').value = ds.description || '';
+                $('#dsIsDefault').checked = ds.isDefault;
+                $('#btnCancelDsEdit').classList.remove('hidden');
+                return;
+            }
+            const delBtn = e.target.closest('.btn-ds-del');
+            if (delBtn) {
+                if (!confirm('确定删除该数据源配置吗？')) return;
+                await apiJson(`/api/datasources/${delBtn.dataset.id}`, { method: 'DELETE' });
+                await loadDataSources();
+                resetDataSourceForm();
+                showToast('已删除数据源', 'info');
+            }
+        });
+
+        bindPlaybookAndStepEvents();
+    }
+
+    // ==================== 排查步骤增删改 & 历史记录 & 标准剧本 ====================
+    async function loadAgentRunsHistory() {
+        try {
+            state.agentHistoryRuns = await apiJson('/api/agent/runs?limit=100');
+            const sel = $('#agentHistorySelect');
+            if (sel) {
+                const prev = sel.value;
+                sel.innerHTML = '<option value="">🕘 历史排查记录...</option>' +
+                    state.agentHistoryRuns.slice(0, 30).map(r => {
+                        const q = r.question.length > 18 ? r.question.slice(0, 18) + '…' : r.question;
+                        return `<option value="${escapeHtml(r.id)}">${escapeHtml(r.createdAt.slice(5, 16))} · ${escapeHtml(q)} (${r.stepCount}步)</option>`;
+                    }).join('');
+                if (prev && state.agentHistoryRuns.some(r => r.id === prev)) sel.value = prev;
+            }
+            if (!$('#agentHistoryModal').classList.contains('hidden')) {
+                renderHistoryManagerList();
+            }
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function getFilteredHistoryRuns() {
+        const kw = ($('#historySearchInput')?.value || '').trim().toLowerCase();
+        const st = $('#historyStatusFilter')?.value || '';
+        return (state.agentHistoryRuns || []).filter(r => {
+            if (st && r.status !== st) return false;
+            if (kw) {
+                const hay = `${r.question} ${r.id} ${r.createdAt}`.toLowerCase();
+                if (!hay.includes(kw)) return false;
+            }
+            return true;
+        });
+    }
+
+    function updateHistoryBatchUi(filtered) {
+        const selectedInView = filtered.filter(r => state.historySelectedIds.has(r.id)).length;
+        $('#historySelectedCount').textContent = String(state.historySelectedIds.size);
+        const selectAllEl = $('#historySelectAll');
+        if (selectAllEl) {
+            selectAllEl.checked = filtered.length > 0 && selectedInView === filtered.length;
+        }
+    }
+
+    function renderHistoryManagerList() {
+        const box = $('#historyManagerList');
+        if (!box) return;
+        const filtered = getFilteredHistoryRuns();
+        updateHistoryBatchUi(filtered);
+
+        if (filtered.length === 0) {
+            box.innerHTML = '<div class="empty-state" style="padding:28px;">没有符合条件的历史排查记录</div>';
+            return;
+        }
+
+        const statusBadge = (s) => {
+            if (s === 'done') return '<span class="badge badge-ok">已完成</span>';
+            if (s === 'error') return '<span class="badge" style="background:#fef2f2;color:#dc2626;">出错</span>';
+            if (s === 'cancelled') return '<span class="badge badge-cat">已取消</span>';
+            return '<span class="badge" style="background:#fef3c7;color:#b45309;">未结束</span>';
+        };
+
+        box.innerHTML = filtered.map(r => `
+            <div class="history-mgr-item" data-run-id="${escapeHtml(r.id)}">
+                <div class="history-mgr-left">
+                    <input type="checkbox" class="history-item-check" value="${escapeHtml(r.id)}" ${state.historySelectedIds.has(r.id) ? 'checked' : ''} style="margin-top:4px;cursor:pointer;" />
+                    <div style="min-width:0;flex:1;">
+                        <div class="history-mgr-title">${escapeHtml(r.question)}</div>
+                        <div class="history-mgr-meta">
+                            ${statusBadge(r.status)}
+                            <span>${escapeHtml(r.createdAt)}</span>
+                            <span>${r.stepCount} 个步骤</span>
+                            <span>ID: ${escapeHtml(r.id)}</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="ds-item-actions" style="flex-shrink:0;">
+                    <button type="button" class="btn btn-outline btn-sm btn-hist-load" data-id="${escapeHtml(r.id)}">加载查看</button>
+                    <button type="button" class="btn btn-danger-ghost btn-sm btn-hist-del" data-id="${escapeHtml(r.id)}">删除</button>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function renderPersistedStepCard(s) {
+        const el = ensureStepCard(s.stepId, s.toolName, s.arguments);
+        el.dataset.stepDbId = String(s.id);
+        const badge = el.querySelector('[data-role="badge"]');
+        badge.className = `agent-step-badge ${s.ok ? 'ok' : 'err'}`;
+        badge.textContent = s.ok ? '完成' : '未通过/失败';
+        el.querySelector('[data-role="summary"]').textContent = s.summary || '';
+        el.querySelector('[data-role="ops"]')?.classList.remove('hidden');
+        el.querySelector('.btn-rerun-agent-step')?.classList.toggle('hidden', !s.sqlText);
+
+        const resBox = el.querySelector('[data-role="result"]');
+        if (s.sqlText) {
+            resBox.innerHTML = `<details class="agent-step-body" open><summary>关联 SQL</summary><pre class="agent-code-pre">${escapeHtml(s.sqlText)}</pre></details>`;
+        } else {
+            resBox.innerHTML = '';
+        }
+    }
+
+    async function loadAgentRunDetail(runId) {
+        if (!runId) return;
+        try {
+            const detail = await apiJson(`/api/agent/runs/${encodeURIComponent(runId)}`);
+            state.agentRunId = detail.id;
+            state.agentCurrentSteps = detail.steps || [];
+
+            $('#agentQuestionInput').value = detail.question || '';
+            if (detail.dataSourceId) $('#agentDataSourceSelect').value = String(detail.dataSourceId);
+
+            $('#agentTimeline').innerHTML = '';
+            $('#agentTimeline').classList.remove('hidden');
+            $('#agentFollowUpBar').classList.remove('hidden');
+            $('#agentStepsActionBar').classList.remove('hidden');
+            for (const st of state.agentCurrentSteps) {
+                renderPersistedStepCard(st);
+            }
+
+            if (detail.finalAnswer) {
+                $('#agentFinalPanel').classList.remove('hidden');
+                $('#agentFinalText').value = detail.finalAnswer;
+                $('#agentFinalMeta').textContent = `Run ID: ${detail.id} · ${detail.createdAt}`;
+            } else {
+                $('#agentFinalPanel').classList.add('hidden');
+            }
+            setAgentStatus('done', `已加载历史记录（共 ${state.agentCurrentSteps.length} 步，可新增/修改/删除步骤）`);
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    }
+
+    function openStepEditModal(stepObj = null) {
+        $('#editStepDbId').value = stepObj ? String(stepObj.id) : '';
+        $('#agentStepModalTitle').textContent = stepObj ? '修改排查步骤' : '手动添加排查步骤';
+        $('#editStepToolName').value = stepObj ? stepObj.toolName : 'manual';
+        $('#editStepSummary').value = stepObj ? stepObj.summary : '';
+        $('#editStepSql').value = stepObj ? (stepObj.sqlText || '') : '';
+        $('#editStepArgs').value = stepObj ? (stepObj.arguments || '') : '';
+        $('#editStepOk').checked = stepObj ? !!stepObj.ok : true;
+        $('#agentStepEditModal').classList.remove('hidden');
+        setTimeout(() => $('#editStepSummary').focus(), 50);
+    }
+
+    async function loadPlaybooks() {
+        try {
+            state.playbooks = await apiJson('/api/playbooks');
+            renderPlaybookSelect();
+            renderPlaybookList();
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function renderPlaybookSelect() {
+        const sel = $('#agentPlaybookSelect');
+        if (!sel) return;
+        const prev = sel.value;
+        const enabled = state.playbooks.filter(p => p.isEnabled);
+        sel.innerHTML = '<option value="">🤖 自动匹配排查剧本</option>' +
+            enabled.map(p => `<option value="${p.id}">📘 ${escapeHtml(p.title)} (${p.steps.length}步)</option>`).join('');
+        if (prev && enabled.some(p => String(p.id) === prev)) sel.value = prev;
+    }
+
+    function renderPlaybookList() {
+        const box = $('#playbookList');
+        if (!box) return;
+        if (state.playbooks.length === 0) {
+            box.innerHTML = '<div class="empty-state" style="padding:16px;">暂无标准排查剧本，可在下方新建，或从一次排查结果中一键保存。</div>';
+            return;
+        }
+        box.innerHTML = state.playbooks.map(p => `
+            <div class="ds-item">
+                <div class="ds-item-info">
+                    <div class="ds-item-title">
+                        <span>${escapeHtml(p.title)}</span>
+                        <span class="badge ${p.isEnabled ? 'badge-ok' : 'badge-cat'}">${p.isEnabled ? '已启用' : '已停用'}</span>
+                        <span class="badge badge-cat">${p.steps.length} 步</span>
+                    </div>
+                    <div class="ds-item-meta">关键词：${escapeHtml(p.keywords || '-')} · 已使用 ${p.useCount} 次</div>
+                    ${p.description ? `<div class="ds-item-meta">${escapeHtml(p.description)}</div>` : ''}
+                </div>
+                <div class="ds-item-actions">
+                    <button type="button" class="btn btn-outline btn-sm btn-pb-edit" data-id="${p.id}">编辑</button>
+                    <button type="button" class="btn btn-danger-ghost btn-sm btn-pb-del" data-id="${p.id}">删除</button>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function renderPlaybookStepsEditor() {
+        const box = $('#pbStepsEditor');
+        if (!box) return;
+        if (state.pbEditSteps.length === 0) {
+            box.innerHTML = '<div class="empty-state" style="padding:12px;">暂无步骤，点击右上角「➕ 新增一步」添加排查步骤。</div>';
+            return;
+        }
+        box.innerHTML = state.pbEditSteps.map((st, idx) => `
+            <div class="pb-step-card" data-idx="${idx}">
+                <div class="pb-step-card-head">
+                    <span class="pb-step-num">第 ${idx + 1} 步</span>
+                    <div style="display:flex;gap:4px;">
+                        <button type="button" class="step-icon-btn btn-pb-step-up" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+                        <button type="button" class="step-icon-btn btn-pb-step-down" ${idx === state.pbEditSteps.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+                        <button type="button" class="step-icon-btn del btn-pb-step-del" title="删除此步">删除</button>
+                    </div>
+                </div>
+                <input type="text" class="pb-step-title" value="${escapeHtml(st.title || '')}" placeholder="步骤标题，如：核对医生主表 b_Client 状态" />
+                <div>
+                    <div class="pb-step-field-label">操作说明（判断逻辑与分支条件）</div>
+                    <textarea class="pb-step-inst" rows="2" placeholder="告诉 Agent 这一步查什么、查到或查不到时怎么处理">${escapeHtml(st.instruction || '')}</textarea>
+                </div>
+                <div>
+                    <div class="pb-step-field-label">参考 SQL 模板（可选，用 {参数} 表示占位符）</div>
+                    <textarea class="pb-sql-input pb-step-sql" rows="4" placeholder="SELECT TOP 20 * FROM dbo.b_Client WHERE ClientName = N'{医生姓名}'">${escapeHtml(st.sqlTemplate || '')}</textarea>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function syncPlaybookStepsFromDom() {
+        const cards = Array.from(document.querySelectorAll('#pbStepsEditor .pb-step-card'));
+        state.pbEditSteps = cards.map((c, idx) => ({
+            order: idx + 1,
+            title: c.querySelector('.pb-step-title').value,
+            instruction: c.querySelector('.pb-step-inst').value,
+            sqlTemplate: c.querySelector('.pb-step-sql').value
+        }));
+    }
+
+    function resetPlaybookForm() {
+        $('#playbookEditId').value = '';
+        $('#playbookFormTitle').textContent = '新建排查剧本';
+        $('#btnCancelPlaybookEdit').classList.add('hidden');
+        $('#pbTitle').value = '';
+        $('#pbKeywords').value = '';
+        $('#pbDesc').value = '';
+        $('#pbEnabled').checked = true;
+        state.pbEditSteps = [{ order: 1, title: '', instruction: '', sqlTemplate: '' }];
+        renderPlaybookStepsEditor();
+    }
+
+    function bindPlaybookAndStepEvents() {
+        $('#agentHistorySelect').addEventListener('change', (e) => {
+            if (e.target.value) loadAgentRunDetail(e.target.value);
+        });
+
+        const clearTimelineIfMatches = (ids) => {
+            if (state.agentRunId && ids.includes(state.agentRunId)) {
+                state.agentRunId = null;
+                state.agentCurrentSteps = [];
+                $('#agentTimeline').innerHTML = '';
+                $('#agentTimeline').classList.add('hidden');
+                $('#agentFollowUpBar').classList.add('hidden');
+                $('#agentStepsActionBar').classList.add('hidden');
+                $('#agentFinalPanel').classList.add('hidden');
+                $('#agentHistorySelect').value = '';
+            }
+        };
+
+        const closeHistModal = () => $('#agentHistoryModal').classList.add('hidden');
+        $('#btnOpenHistoryModal').addEventListener('click', async () => {
+            state.historySelectedIds.clear();
+            $('#historySearchInput').value = '';
+            $('#historyStatusFilter').value = '';
+            await loadAgentRunsHistory();
+            renderHistoryManagerList();
+            $('#agentHistoryModal').classList.remove('hidden');
+        });
+        $('#btnCloseHistoryModal').addEventListener('click', closeHistModal);
+        $('#btnCloseHistoryFooter').addEventListener('click', closeHistModal);
+
+        $('#historySearchInput').addEventListener('input', renderHistoryManagerList);
+        $('#historyStatusFilter').addEventListener('change', renderHistoryManagerList);
+
+        $('#historySelectAll').addEventListener('change', (e) => {
+            const filtered = getFilteredHistoryRuns();
+            if (e.target.checked) {
+                filtered.forEach(r => state.historySelectedIds.add(r.id));
+            } else {
+                filtered.forEach(r => state.historySelectedIds.delete(r.id));
+            }
+            renderHistoryManagerList();
+        });
+
+        $('#historyManagerList').addEventListener('change', (e) => {
+            const chk = e.target.closest('.history-item-check');
+            if (!chk) return;
+            if (chk.checked) state.historySelectedIds.add(chk.value);
+            else state.historySelectedIds.delete(chk.value);
+            updateHistoryBatchUi(getFilteredHistoryRuns());
+        });
+
+        $('#historyManagerList').addEventListener('click', async (e) => {
+            const loadBtn = e.target.closest('.btn-hist-load');
+            if (loadBtn) {
+                const runId = loadBtn.dataset.id;
+                closeHistModal();
+                await loadAgentRunDetail(runId);
+                $('#agentHistorySelect').value = runId;
+                return;
+            }
+            const delBtn = e.target.closest('.btn-hist-del');
+            if (delBtn) {
+                const runId = delBtn.dataset.id;
+                if (!confirm('确定删除这条历史排查记录吗？')) return;
+                try {
+                    await apiJson(`/api/agent/runs/${encodeURIComponent(runId)}`, { method: 'DELETE' });
+                    state.historySelectedIds.delete(runId);
+                    clearTimelineIfMatches([runId]);
+                    await loadAgentRunsHistory();
+                    showToast('✓ 已删除该条记录', 'info');
+                } catch (err) {
+                    showToast(err.message, 'error');
+                }
+            }
+        });
+
+        $('#btnBatchDeleteHistory').addEventListener('click', async () => {
+            const ids = Array.from(state.historySelectedIds);
+            if (ids.length === 0) return showToast('请先勾选需要删除的历史记录', 'error');
+            if (!confirm(`确定批量删除选中的 ${ids.length} 条历史排查记录吗？`)) return;
+            try {
+                const res = await apiJson('/api/agent/runs/batch-delete', {
+                    method: 'POST',
+                    body: JSON.stringify({ runIds: ids })
+                });
+                state.historySelectedIds.clear();
+                clearTimelineIfMatches(ids);
+                await loadAgentRunsHistory();
+                showToast(`✓ 已批量删除 ${res.deleted} 条记录`, 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        $('#btnClearAllHistoryInModal').addEventListener('click', async () => {
+            if (!confirm('确定清空全部历史排查记录吗？（不会影响排查剧本和知识库）')) return;
+            try {
+                await apiJson('/api/agent/runs', { method: 'DELETE' });
+                state.historySelectedIds.clear();
+                clearTimelineIfMatches([state.agentRunId]);
+                await loadAgentRunsHistory();
+                showToast('✓ 已清空全部历史排查记录', 'info');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        // 时间线单步重跑 / 编辑 / 删除
+        $('#agentTimeline').addEventListener('click', async (e) => {
+            const stepEl = e.target.closest('.agent-step');
+            if (!stepEl || !stepEl.dataset.stepDbId) return;
+            const dbId = Number(stepEl.dataset.stepDbId);
+
+            const rerunBtn = e.target.closest('.btn-rerun-agent-step');
+            if (rerunBtn) {
+                const dsId = Number($('#agentDataSourceSelect').value) || 0;
+                if (!dsId) {
+                    showToast('请先在顶部选择需要连接的业务数据库', 'error');
+                    $('#agentDataSourceSelect').focus();
+                    return;
+                }
+                const st = state.agentCurrentSteps.find(x => x.id === dbId);
+                rerunBtn.disabled = true;
+                const oldText = rerunBtn.textContent;
+                rerunBtn.textContent = '⏳';
+                try {
+                    const res = await apiJson(`/api/agent/steps/${dbId}/rerun`, {
+                        method: 'POST',
+                        body: JSON.stringify({ dataSourceId: dsId, sqlText: st?.sqlText || null })
+                    });
+                    const badge = stepEl.querySelector('[data-role="badge"]');
+                    badge.className = 'agent-step-badge ok';
+                    badge.textContent = '已重跑';
+                    stepEl.querySelector('[data-role="summary"]').textContent = res.summary || '';
+                    if (st) {
+                        st.summary = res.summary || st.summary;
+                        st.ok = true;
+                    }
+                    const sqlHtml = res.sql ? `<pre class="agent-code-pre">${escapeHtml(res.sql)}</pre>` : '';
+                    const dispHtml = renderToolDisplayHtml(res.display);
+                    stepEl.querySelector('[data-role="result"]').innerHTML =
+                        `<details class="agent-step-body" open><summary>查看重跑结果详情</summary>${sqlHtml}${dispHtml}</details>`;
+                    showToast(`✓ ${res.summary}`, 'success');
+                } catch (err) {
+                    showToast(err.message, 'error');
+                } finally {
+                    rerunBtn.disabled = false;
+                    rerunBtn.textContent = oldText;
+                }
+                return;
+            }
+
+            if (e.target.closest('.btn-edit-agent-step')) {
+                const st = state.agentCurrentSteps.find(x => x.id === dbId);
+                if (st) openStepEditModal(st);
+                return;
+            }
+            if (e.target.closest('.btn-del-agent-step')) {
+                if (!confirm('确定从本次排查记录中删除这一步吗？')) return;
+                try {
+                    await apiJson(`/api/agent/steps/${dbId}`, { method: 'DELETE' });
+                    stepEl.remove();
+                    state.agentCurrentSteps = state.agentCurrentSteps.filter(x => x.id !== dbId);
+                    showToast('已删除该排查步骤', 'info');
+                    loadAgentRunsHistory();
+                } catch (err) {
+                    showToast(err.message, 'error');
+                }
+            }
+        });
+
+        $('#btnAddManualStep').addEventListener('click', () => {
+            if (!state.agentRunId) return showToast('请先执行一次排查或选择历史记录', 'error');
+            openStepEditModal(null);
+        });
+
+        const closeStepModal = () => $('#agentStepEditModal').classList.add('hidden');
+        $('#btnCloseStepModal').addEventListener('click', closeStepModal);
+        $('#btnCancelStepModal').addEventListener('click', closeStepModal);
+
+        $('#btnSaveStepModal').addEventListener('click', async () => {
+            const dbId = $('#editStepDbId').value;
+            const payload = {
+                toolName: $('#editStepToolName').value.trim() || 'manual',
+                summary: $('#editStepSummary').value.trim(),
+                sqlText: $('#editStepSql').value.trim() || null,
+                arguments: $('#editStepArgs').value.trim(),
+                ok: $('#editStepOk').checked
+            };
+            if (!payload.summary && !payload.sqlText) {
+                return showToast('请至少填写步骤说明或关联 SQL', 'error');
+            }
+            try {
+                if (dbId) {
+                    const updated = await apiJson(`/api/agent/steps/${dbId}`, {
+                        method: 'PUT',
+                        body: JSON.stringify(payload)
+                    });
+                    const idx = state.agentCurrentSteps.findIndex(x => x.id === Number(dbId));
+                    if (idx >= 0) state.agentCurrentSteps[idx] = updated;
+                    renderPersistedStepCard(updated);
+                    showToast('✓ 步骤已更新', 'success');
+                } else {
+                    const created = await apiJson(`/api/agent/runs/${encodeURIComponent(state.agentRunId)}/steps`, {
+                        method: 'POST',
+                        body: JSON.stringify(payload)
+                    });
+                    state.agentCurrentSteps.push(created);
+                    renderPersistedStepCard(created);
+                    showToast('✓ 已添加自定义排查步骤', 'success');
+                    loadAgentRunsHistory();
+                }
+                closeStepModal();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        // 将当前排查步骤保存为剧本
+        $('#btnSaveStepsAsPlaybook').addEventListener('click', async () => {
+            await loadPlaybooks();
+            resetPlaybookForm();
+            const q = $('#agentQuestionInput').value.trim();
+            $('#pbTitle').value = q ? q.slice(0, 24) : '新排查剧本';
+            $('#pbDesc').value = q;
+
+            const converted = state.agentCurrentSteps
+                .filter(s => s.toolName === 'execute_sql' || s.toolName === 'manual' || s.sqlText)
+                .map((s, idx) => ({
+                    order: idx + 1,
+                    title: s.toolName === 'execute_sql' ? `执行查询：${(s.summary || '').slice(0, 24)}` : (s.toolName || `步骤 ${idx + 1}`),
+                    instruction: s.summary || '',
+                    sqlTemplate: s.sqlText || ''
+                }));
+            state.pbEditSteps = converted.length > 0
+                ? converted
+                : [{ order: 1, title: '', instruction: '', sqlTemplate: '' }];
+            renderPlaybookStepsEditor();
+            $('#playbookModal').classList.remove('hidden');
+            showToast('已导入当前排查步骤，可继续增删改后保存为标准剧本', 'info');
+        });
+
+        // 剧本管理弹窗
+        const closePb = () => $('#playbookModal').classList.add('hidden');
+        $('#btnOpenPlaybooks').addEventListener('click', async () => {
+            await loadPlaybooks();
+            resetPlaybookForm();
+            $('#playbookModal').classList.remove('hidden');
+        });
+        $('#btnClosePlaybookModal').addEventListener('click', closePb);
+        $('#btnClosePlaybookFooter').addEventListener('click', closePb);
+        $('#btnCancelPlaybookEdit').addEventListener('click', resetPlaybookForm);
+
+        $('#btnAddPlaybookStep').addEventListener('click', () => {
+            syncPlaybookStepsFromDom();
+            state.pbEditSteps.push({ order: state.pbEditSteps.length + 1, title: '', instruction: '', sqlTemplate: '' });
+            renderPlaybookStepsEditor();
+        });
+
+        $('#pbStepsEditor').addEventListener('click', (e) => {
+            const card = e.target.closest('.pb-step-card');
+            if (!card) return;
+            const idx = Number(card.dataset.idx);
+            syncPlaybookStepsFromDom();
+
+            if (e.target.closest('.btn-pb-step-del')) {
+                state.pbEditSteps.splice(idx, 1);
+                renderPlaybookStepsEditor();
+            } else if (e.target.closest('.btn-pb-step-up') && idx > 0) {
+                [state.pbEditSteps[idx - 1], state.pbEditSteps[idx]] = [state.pbEditSteps[idx], state.pbEditSteps[idx - 1]];
+                renderPlaybookStepsEditor();
+            } else if (e.target.closest('.btn-pb-step-down') && idx < state.pbEditSteps.length - 1) {
+                [state.pbEditSteps[idx + 1], state.pbEditSteps[idx]] = [state.pbEditSteps[idx], state.pbEditSteps[idx + 1]];
+                renderPlaybookStepsEditor();
+            }
+        });
+
+        $('#btnSavePlaybook').addEventListener('click', async () => {
+            syncPlaybookStepsFromDom();
+            const editId = $('#playbookEditId').value;
+            const payload = {
+                title: $('#pbTitle').value.trim(),
+                keywords: $('#pbKeywords').value.trim(),
+                description: $('#pbDesc').value.trim(),
+                isEnabled: $('#pbEnabled').checked,
+                steps: state.pbEditSteps
+            };
+            if (!payload.title) return showToast('请填写排查剧本名称', 'error');
+
+            try {
+                if (editId) {
+                    await apiJson(`/api/playbooks/${editId}`, { method: 'PUT', body: JSON.stringify(payload) });
+                    showToast('✓ 排查剧本已更新', 'success');
+                } else {
+                    await apiJson('/api/playbooks', { method: 'POST', body: JSON.stringify(payload) });
+                    showToast('✓ 排查剧本已创建', 'success');
+                }
+                await loadPlaybooks();
+                resetPlaybookForm();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+
+        $('#playbookList').addEventListener('click', async (e) => {
+            const editBtn = e.target.closest('.btn-pb-edit');
+            if (editBtn) {
+                const pb = state.playbooks.find(p => String(p.id) === editBtn.dataset.id);
+                if (!pb) return;
+                $('#playbookEditId').value = pb.id;
+                $('#playbookFormTitle').textContent = `编辑剧本：${pb.title}`;
+                $('#btnCancelPlaybookEdit').classList.remove('hidden');
+                $('#pbTitle').value = pb.title;
+                $('#pbKeywords').value = pb.keywords || '';
+                $('#pbDesc').value = pb.description || '';
+                $('#pbEnabled').checked = !!pb.isEnabled;
+                state.pbEditSteps = (pb.steps || []).map(s => ({ ...s }));
+                renderPlaybookStepsEditor();
+                return;
+            }
+            const delBtn = e.target.closest('.btn-pb-del');
+            if (delBtn) {
+                if (!confirm('确定删除该排查剧本吗？')) return;
+                await apiJson(`/api/playbooks/${delBtn.dataset.id}`, { method: 'DELETE' });
+                await loadPlaybooks();
+                resetPlaybookForm();
+                showToast('已删除排查剧本', 'info');
+            }
+        });
+
+        bindKbRefPickerEvents();
+    }
+
+    // ==================== 从知识库秒搜引用到排查步骤 ====================
+    function extractSqlFromKnowledgeItem(item) {
+        const notes = (item.rootCauseNotes || '').trim();
+        const reply = (item.standardReply || '').trim();
+        let sql = '';
+
+        const findSql = (text) => {
+            if (!text) return '';
+            const fenced = text.match(/```(?:sql)?\s*([\s\S]*?)```/i);
+            if (fenced && fenced[1] && /\b(SELECT|WITH)\b/i.test(fenced[1])) {
+                return fenced[1].trim();
+            }
+            const inline = text.match(/\b(?:WITH\s+[\s\S]+?\bSELECT|SELECT)\b[\s\S]+?(?=\n\s*\n|$)/i);
+            if (inline && /\bFROM\b/i.test(inline[0])) {
+                return inline[0].trim();
+            }
+            return '';
+        };
+
+        sql = findSql(notes) || findSql(reply);
+        const instructionBase = notes || `参考知识卡：${item.title}`;
+        const instruction = `${instructionBase}\n[引用知识卡 #${item.id}]`.trim();
+        return { sql, instruction };
+    }
+
+    function openKbRefPicker(targetMode) {
+        state.kbRefTarget = targetMode;
+        const catSel = $('#kbRefCategorySelect');
+        catSel.innerHTML = '<option value="">全部模块分类</option>' +
+            (state.categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+
+        const sys = ($('#agentSystemInput')?.value || '').trim().toLowerCase();
+        const matchedCat = sys
+            ? (state.categories || []).find(c => c.toLowerCase() === sys || c.toLowerCase().includes(sys) || sys.includes(c.toLowerCase()))
+            : '';
+        catSel.value = matchedCat || '';
+
+        $('#kbRefSearchInput').value = '';
+        $('#kbRefPickerModal').classList.remove('hidden');
+        runKbRefSearch();
+        setTimeout(() => $('#kbRefSearchInput').focus(), 60);
+    }
+
+    async function runKbRefSearch() {
+        const q = $('#kbRefSearchInput').value.trim();
+        const cat = $('#kbRefCategorySelect').value;
+        try {
+            const url = `/api/knowledge/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(cat)}&topK=20`;
+            const results = await apiJson(url);
+            state.kbRefResults = results || [];
+            renderKbRefResults();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    }
+
+    function renderKbRefResults() {
+        const box = $('#kbRefResultsList');
+        if (!box) return;
+        if (state.kbRefResults.length === 0) {
+            box.innerHTML = '<div class="empty-state" style="padding:28px;">未搜到匹配的知识卡，可尝试更换关键词或切换为「全部模块分类」</div>';
+            return;
+        }
+        box.innerHTML = state.kbRefResults.map(r => {
+            const it = r.item;
+            const hasSql = /\bSELECT\b/i.test((it.rootCauseNotes || '') + '\n' + (it.standardReply || ''));
+            return `
+                <div class="history-mgr-item">
+                    <div style="flex:1;min-width:0;">
+                        <div class="history-mgr-title">
+                            <span class="badge badge-cat">${escapeHtml(it.category)}</span>
+                            <span>${escapeHtml(it.title)}</span>
+                            ${hasSql ? '<span class="badge badge-ok">含 SQL</span>' : ''}
+                        </div>
+                        <div class="history-mgr-meta">
+                            <span>#ID ${it.id}</span>
+                            ${r.score > 0 ? `<span>匹配度 ${r.score.toFixed(1)}</span>` : `<span>复用 ${it.useCount} 次</span>`}
+                            ${it.keywords ? `<span>关键词：${escapeHtml(it.keywords)}</span>` : ''}
+                        </div>
+                        ${it.rootCauseNotes ? `<div class="kb-ref-notes">${escapeHtml(it.rootCauseNotes)}</div>` : ''}
+                    </div>
+                    <div style="flex-shrink:0;">
+                        <button type="button" class="btn btn-primary btn-sm btn-pick-kb-ref" data-id="${it.id}">引用为步骤</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function bindKbRefPickerEvents() {
+        const closePicker = () => $('#kbRefPickerModal').classList.add('hidden');
+        $('#btnCloseKbRefModal').addEventListener('click', closePicker);
+        $('#btnCloseKbRefFooter').addEventListener('click', closePicker);
+
+        $('#btnPickKbForPlaybook').addEventListener('click', () => openKbRefPicker('playbook'));
+        $('#btnPickKbForStep').addEventListener('click', () => openKbRefPicker('step'));
+
+        $('#kbRefSearchInput').addEventListener('input', () => {
+            clearTimeout(state.kbRefTimer);
+            state.kbRefTimer = setTimeout(runKbRefSearch, 140);
+        });
+        $('#kbRefCategorySelect').addEventListener('change', runKbRefSearch);
+
+        $('#kbRefResultsList').addEventListener('click', (e) => {
+            const btn = e.target.closest('.btn-pick-kb-ref');
+            if (!btn) return;
+            const id = Number(btn.dataset.id);
+            const hit = state.kbRefResults.find(r => r.item.id === id);
+            if (!hit) return;
+
+            const it = hit.item;
+            const { sql, instruction } = extractSqlFromKnowledgeItem(it);
+
+            if (state.kbRefTarget === 'playbook') {
+                syncPlaybookStepsFromDom();
+                const isOnlyEmpty = state.pbEditSteps.length === 1
+                    && !state.pbEditSteps[0].title.trim()
+                    && !state.pbEditSteps[0].instruction.trim()
+                    && !state.pbEditSteps[0].sqlTemplate.trim();
+                const newStep = {
+                    order: isOnlyEmpty ? 1 : state.pbEditSteps.length + 1,
+                    title: it.title,
+                    instruction,
+                    sqlTemplate: sql
+                };
+                if (isOnlyEmpty) state.pbEditSteps = [newStep];
+                else state.pbEditSteps.push(newStep);
+                renderPlaybookStepsEditor();
+                const editor = $('#pbStepsEditor');
+                editor.scrollTop = editor.scrollHeight;
+                showToast(`✓ 已从知识卡 #${it.id} 引用并生成剧本步骤`, 'success');
+            } else if (state.kbRefTarget === 'step') {
+                $('#editStepToolName').value = it.title;
+                $('#editStepSummary').value = instruction;
+                if (sql) $('#editStepSql').value = sql;
+                showToast(`✓ 已从知识卡 #${it.id} 填充步骤信息`, 'success');
+            }
+            closePicker();
         });
     }
 

@@ -57,9 +57,65 @@ public class DbInitializer(
             );
 
             CREATE INDEX IF NOT EXISTS idx_knowledge_images_kid ON knowledge_images(knowledge_id);
+
+            CREATE TABLE IF NOT EXISTS agent_datasources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                environment TEXT NOT NULL DEFAULT '生产',
+                conn_encrypted TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_runs (
+                id TEXT PRIMARY KEY,
+                question TEXT NOT NULL,
+                datasource_id INTEGER NULL,
+                status TEXT NOT NULL,
+                final_answer TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                finished_at TEXT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                step_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                arguments TEXT NOT NULL DEFAULT '',
+                ok INTEGER NOT NULL DEFAULT 1,
+                summary TEXT NOT NULL DEFAULT '',
+                sql_text TEXT NULL,
+                row_count INTEGER NULL,
+                elapsed_ms INTEGER NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_steps_run ON agent_steps(run_id);
+
+            CREATE TABLE IF NOT EXISTS agent_playbooks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                keywords TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                use_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """;
 
         await conn.ExecuteAsync(createTablesSql);
+
+        // 兼容旧库：为 agent_datasources 补充 allowed_linked_servers 字段
+        var dsCols = (await conn.QueryAsync<string>("SELECT name FROM pragma_table_info('agent_datasources');")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!dsCols.Contains("allowed_linked_servers"))
+        {
+            await conn.ExecuteAsync("ALTER TABLE agent_datasources ADD COLUMN allowed_linked_servers TEXT NOT NULL DEFAULT '';");
+        }
 
         await SeedDefaultAiBotAsync(conn, profile.IsPersonal);
 

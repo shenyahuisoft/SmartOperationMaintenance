@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using OpsCopilot.Web.Data;
 using OpsCopilot.Web.Models;
 
@@ -388,12 +389,56 @@ public class DeepSeekService(
 
     private async Task<string> SendChatCompletionAsync(string apiKey, string baseUrl, object payload, CancellationToken ct)
     {
+        var body = await PostChatAsync(apiKey, baseUrl, payload, ct);
+        using var doc = JsonDocument.Parse(body);
+        var content = doc.RootElement
+            .GetProperty("choices")[0]
+            .GetProperty("message")
+            .GetProperty("content")
+            .GetString();
+
+        return content ?? string.Empty;
+    }
+
+    /// <summary>
+    /// 带 Function Calling 工具定义的非流式对话，返回模型原始 assistant 消息（含 tool_calls / reasoning_content），
+    /// 供排查 Agent 原样回填到对话历史中
+    /// </summary>
+    public async Task<JsonObject> ChatWithToolsAsync(JsonArray messages, JsonArray? tools, CancellationToken ct = default)
+    {
+        var cfg = await EnsureConfiguredAsync();
+        var payload = new JsonObject
+        {
+            ["model"] = cfg.ModelName,
+            ["messages"] = messages.DeepClone(),
+            ["temperature"] = 0.1
+        };
+        if (tools is { Count: > 0 })
+        {
+            payload["tools"] = tools.DeepClone();
+            payload["tool_choice"] = "auto";
+        }
+
+        var body = await PostChatAsync(cfg.ApiKey, cfg.BaseUrl, payload, ct);
+        var root = JsonNode.Parse(body)
+                   ?? throw new InvalidOperationException("DeepSeek 返回内容为空");
+        var message = root["choices"]?[0]?["message"] as JsonObject
+                      ?? throw new InvalidOperationException("DeepSeek 返回格式异常：缺少 choices[0].message");
+
+        var result = message.DeepClone().AsObject();
+        result["role"] ??= "assistant";
+        return result;
+    }
+
+    private async Task<string> PostChatAsync(string apiKey, string baseUrl, object payload, CancellationToken ct)
+    {
         var client = httpClientFactory.CreateClient("DeepSeek");
         var endpoint = BuildChatEndpoint(baseUrl);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        var json = payload is JsonNode node ? node.ToJsonString() : JsonSerializer.Serialize(payload);
+        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
         using var response = await client.SendAsync(request, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
@@ -403,14 +448,7 @@ public class DeepSeekService(
             throw new HttpRequestException($"DeepSeek API 返回错误 ({(int)response.StatusCode})：{ExtractApiError(body)}");
         }
 
-        using var doc = JsonDocument.Parse(body);
-        var content = doc.RootElement
-            .GetProperty("choices")[0]
-            .GetProperty("message")
-            .GetProperty("content")
-            .GetString();
-
-        return content ?? string.Empty;
+        return body;
     }
 
     private async IAsyncEnumerable<string> StreamChatCompletionAsync(

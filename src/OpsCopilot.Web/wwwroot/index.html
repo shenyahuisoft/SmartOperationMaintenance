@@ -9,7 +9,7 @@
             location.replace(location.pathname + '/' + location.search + location.hash);
         }
     </script>
-    <link rel="stylesheet" href="css/app.css?v=2026122901" />
+    <link rel="stylesheet" href="css/app.css?v=2026123113" />
 </head>
 <body>
     <!-- 顶部导航栏 -->
@@ -40,6 +40,10 @@
             <button class="nav-tab" data-tab="manage" title="快捷键 Alt + 3">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
                 <span>知识库 &amp; 汇总</span>
+            </button>
+            <button class="nav-tab" data-tab="agent" title="快捷键 Alt + 4">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4z"/><path d="M6 10v1a6 6 0 0 0 12 0v-1"/><path d="M12 17v5"/><path d="M8 22h8"/></svg>
+                <span>智能排查</span>
             </button>
         </nav>
 
@@ -319,6 +323,89 @@
 
             <div class="knowledge-grid" id="manageKnowledgeList"></div>
         </section>
+
+        <!-- ==================== TAB 4: 智能排查 Agent ==================== -->
+        <section class="tab-panel" id="panel-agent">
+            <div class="card agent-hero">
+                <div class="agent-header-row">
+                    <div>
+                        <h2 class="section-title">智能排查 Agent（直连 SQL Server 只读库自主取证）</h2>
+                        <p class="section-desc">输入故障现象或直接 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴同事发来的报错截图（本地离线 OCR 提字），Agent 会先查历史知识库，再查表结构与存储过程，并拟定只读 SQL 经你确认后执行。</p>
+                    </div>
+                    <div class="agent-ds-bar">
+                        <label class="btn btn-outline btn-sm" style="cursor:pointer;" title="选择本地报错截图离线提取文字">
+                            🖼️ 传图识字
+                            <input type="file" id="agentImageFileInput" accept="image/*" multiple hidden />
+                        </label>
+                        <button class="btn btn-ghost btn-sm" id="btnPasteAgentQuestion" title="读取剪贴板文字或截图">📋 粘贴剪贴板</button>
+                        <select id="agentPlaybookSelect" class="select-sm" title="可选：指定 Agent 按某个排查剧本执行"></select>
+                        <button class="btn btn-outline btn-sm" id="btnOpenPlaybooks">📚 排查剧本</button>
+                        <select id="agentDataSourceSelect" class="select-sm" title="选择要排查的业务数据库"></select>
+                        <button class="btn btn-outline btn-sm" id="btnOpenDataSources">🗄️ 数据源设置</button>
+                    </div>
+                </div>
+
+                <div class="agent-system-row">
+                    <label for="agentSystemInput" style="font-weight:600;font-size:13.5px;white-space:nowrap;">
+                        排查系统 <span class="req">*</span>
+                    </label>
+                    <input type="text" id="agentSystemInput" list="agentSystemDatalist" placeholder="请先选择或输入需要排查哪个系统（例如：营销中心 / OA审批 / CRM），不同系统将隔离检索各自资料库" style="flex:1;max-width:460px;padding:7px 11px;border:1px solid var(--border-strong);border-radius:7px;font-size:13.5px;" />
+                    <datalist id="agentSystemDatalist"></datalist>
+                    <span class="label-hint">不同系统只从对应系统分类的知识库与剧本中查找</span>
+                </div>
+
+                <div class="search-box-wrap drop-zone" id="agentDropZone">
+                    <textarea id="agentQuestionInput" rows="3" placeholder="例如：同事反馈单号 XSK20261230001 在系统里看不到审批进度，或直接 Ctrl+V 粘贴企微报错截图（支持拖拽图片）..."></textarea>
+                    <div class="ocr-preview-strip hidden" id="agentOcrStrip"></div>
+                </div>
+
+                <div class="agent-toolbar">
+                    <div class="agent-status-pill" id="agentRunStatusPill">
+                        <span class="agent-dot idle" id="agentRunDot"></span>
+                        <span id="agentRunStatusText">待命（SQL 默认需人工确认后执行）</span>
+                    </div>
+                    <div class="agent-actions">
+                        <select id="agentHistorySelect" class="select-sm" title="快速加载历史排查记录" style="max-width:210px;">
+                            <option value="">🕘 历史排查记录...</option>
+                        </select>
+                        <button type="button" class="btn btn-outline btn-sm" id="btnOpenHistoryModal" title="筛选、查看并批量删除无用的历史排查记录">📋 管理历史</button>
+                        <button class="btn btn-ghost btn-sm" id="btnClearAgent" title="清空当前排查过程与结果（保留问题与系统便于重新排查）">清空方案</button>
+                        <button class="btn btn-danger-ghost btn-sm hidden" id="btnStopAgent">⏹ 停止排查</button>
+                        <button class="btn btn-primary" id="btnStartAgent">🔍 开始智能排查</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 排查过程时间线 -->
+            <div class="agent-timeline hidden" id="agentTimeline"></div>
+
+            <!-- 排查中/排查后 实时补充条件或继续追问 -->
+            <div class="agent-followup-bar hidden" id="agentFollowUpBar">
+                <input type="text" id="agentFollowUpInput" placeholder="💬 在排查过程中补充新条件或纠偏（例如：医院是杭州第一人民医院 / 去查 main_view_doctor）..." />
+                <button type="button" class="btn btn-primary btn-sm" id="btnSendFollowUp">发送补充条件</button>
+            </div>
+
+            <!-- 排查步骤操作栏（增/改/存为剧本） -->
+            <div class="agent-steps-bar hidden" id="agentStepsActionBar">
+                <button type="button" class="btn btn-outline btn-sm" id="btnAddManualStep">➕ 手动添加排查步骤</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btnSaveStepsAsPlaybook">💾 将当前步骤保存为排查剧本</button>
+            </div>
+
+            <!-- 最终排查报告 -->
+            <div class="card agent-final-panel hidden" id="agentFinalPanel">
+                <div class="ai-panel-header">
+                    <div class="ai-panel-title">
+                        <span class="ai-badge" style="background:var(--success);">排查结论</span>
+                        <span class="ai-status-text" id="agentFinalMeta">排查完成</span>
+                    </div>
+                    <div class="ai-panel-actions">
+                        <button class="btn btn-outline btn-sm" id="btnSaveAgentToKb">📝 沉淀为知识卡</button>
+                        <button class="btn btn-success btn-sm" id="btnCopyAgentFinal">📋 复制报告</button>
+                    </div>
+                </div>
+                <textarea class="ai-answer-editor" id="agentFinalText" rows="12"></textarea>
+            </div>
+        </section>
     </main>
 
     <!-- ==================== 弹窗 1: DeepSeek API 设置 ==================== -->
@@ -507,9 +594,217 @@
         </div>
     </div>
 
+    <!-- ==================== 弹窗 4: 业务数据源设置 ==================== -->
+    <div class="modal-backdrop hidden" id="dataSourceModal">
+        <div class="modal-dialog modal-dialog-lg">
+            <div class="modal-header">
+                <h3>🗄️ 业务数据库数据源管理（SQL Server 只读）</h3>
+                <button class="modal-close" id="btnCloseDsModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="ds-list" id="dataSourceList"></div>
+
+                <hr class="modal-divider" />
+                <h4 class="modal-subtitle" id="dsFormTitle">添加业务数据源</h4>
+                <input type="hidden" id="dsEditId" value="" />
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="dsName">数据源名称 <span class="req">*</span></label>
+                        <input type="text" id="dsName" placeholder="例如：营销业务生产库" />
+                    </div>
+                    <div class="form-group" style="max-width:160px;">
+                        <label for="dsEnv">环境</label>
+                        <select id="dsEnv">
+                            <option value="生产" selected>生产</option>
+                            <option value="UAT">UAT</option>
+                            <option value="测试">测试</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="dsConnStr">SQL Server 连接字符串 <span class="req">*</span> <span class="label-hint">（建议使用只读账号；本机 DPAPI 加密存储，不发给 AI）</span></label>
+                    <input type="password" id="dsConnStr" placeholder="Server=10.0.0.10;Database=xsk_nbp;User Id=readonly_user;Password=***;TrustServerCertificate=True;" />
+                    <div class="field-help" id="dsConnHint">编辑时留空则保持原连接串不变</div>
+                </div>
+                <div class="form-group">
+                    <label for="dsLinkedServers">允许跨库只读查询的链接服务器（白名单） <span class="label-hint">（可选，多个用英文逗号分隔；仅限 SELECT 查询，禁止写操作）</span></label>
+                    <input type="text" id="dsLinkedServers" placeholder="例如：oa（放行类似 [oa].[kozs].[dbo].main_view_doctor 的只读查询）" />
+                </div>
+                <div class="form-group">
+                    <label for="dsDesc">补充说明 <span class="label-hint">（可选，会直接告诉 Agent 该库的业务术语、核心表说明等）</span></label>
+                    <textarea id="dsDesc" rows="5" placeholder="例如：&#10;营销中心主库，包含客户、拜访、活动、费用等核心表。&#10;- 客户/医生：b_Client&#10;- 机构/医院/药房：b_Institution"></textarea>
+                </div>
+                <label class="checkbox-inline">
+                    <input type="checkbox" id="dsIsDefault" checked />
+                    <span>设为默认排查数据源</span>
+                </label>
+                <div class="test-result-box hidden" id="dsTestResultBox" style="margin-top:10px;"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline" id="btnTestDsConn">🔌 测试连接与只读权限</button>
+                <button type="button" class="btn btn-ghost hidden" id="btnCancelDsEdit">取消编辑</button>
+                <button type="button" class="btn btn-ghost" id="btnCloseDsFooter">关闭</button>
+                <button type="button" class="btn btn-primary" id="btnSaveDs">保存数据源</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 弹窗 5: 标准排查剧本管理 ==================== -->
+    <div class="modal-backdrop hidden" id="playbookModal">
+        <div class="modal-dialog modal-dialog-xl">
+            <div class="modal-header">
+                <h3>📚 标准排查剧本（SOP）管理</h3>
+                <button class="modal-close" id="btnClosePlaybookModal">&times;</button>
+            </div>
+            <div class="modal-body pb-modal-layout">
+                <!-- 左栏：已有剧本列表 + 剧本基本信息 -->
+                <div class="pb-left-pane">
+                    <div class="pb-list-section">
+                        <div class="pb-pane-title">已保存的排查剧本</div>
+                        <div class="ds-list pb-list-scroll" id="playbookList"></div>
+                    </div>
+
+                    <hr class="modal-divider" style="margin:12px 0;" />
+
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <h4 class="modal-subtitle" id="playbookFormTitle" style="margin:0;">新建排查剧本</h4>
+                        <button type="button" class="btn btn-ghost btn-sm hidden" id="btnCancelPlaybookEdit">取消编辑，改为新建</button>
+                    </div>
+                    <input type="hidden" id="playbookEditId" value="" />
+                    <div class="form-group">
+                        <label for="pbTitle">剧本名称 <span class="req">*</span></label>
+                        <input type="text" id="pbTitle" placeholder="例如：医生（客户）缺失或未同步排查" />
+                    </div>
+                    <div class="form-group">
+                        <label for="pbKeywords">触发关键词 <span class="label-hint">（逗号分隔）</span></label>
+                        <input type="text" id="pbKeywords" placeholder="例如：医生, 客户, b_Client, main_view_doctor" />
+                    </div>
+                    <div class="form-group">
+                        <label for="pbDesc">适用场景说明</label>
+                        <textarea id="pbDesc" rows="2" placeholder="例如：当同事反馈系统里搜不到某医生/客户时，按右侧步骤核对"></textarea>
+                    </div>
+                    <label class="checkbox-inline">
+                        <input type="checkbox" id="pbEnabled" checked />
+                        <span>启用该剧本（Agent 可自动检索匹配）</span>
+                    </label>
+                </div>
+
+                <!-- 右栏：排查步骤清单（宽敞编辑区） -->
+                <div class="pb-right-pane">
+                    <div class="pb-steps-header">
+                        <span style="font-weight:600;font-size:14px;">排查步骤清单 <span class="label-hint">（支持多行编辑说明与 SQL 模板，可拖拽文本框右下角拉高）</span></span>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button type="button" class="btn btn-outline btn-sm" id="btnPickKbForPlaybook">📖 从知识库引用</button>
+                            <button type="button" class="btn btn-outline btn-sm" id="btnAddPlaybookStep">➕ 新增一步</button>
+                        </div>
+                    </div>
+                    <div class="pb-steps-editor" id="pbStepsEditor"></div>
+                </div>
+            </div>
+            <div class="modal-footer" style="justify-content:flex-end;">
+                <button type="button" class="btn btn-ghost" id="btnClosePlaybookFooter">关闭</button>
+                <button type="button" class="btn btn-primary" id="btnSavePlaybook">💾 保存排查剧本</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 弹窗 6: 单次排查步骤新增/编辑 ==================== -->
+    <div class="modal-backdrop hidden" id="agentStepEditModal">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3 id="agentStepModalTitle">编辑排查步骤</h3>
+                <button class="modal-close" id="btnCloseStepModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+                    <button type="button" class="btn btn-outline btn-sm" id="btnPickKbForStep">📖 从知识库引用填充（秒搜）</button>
+                </div>
+                <input type="hidden" id="editStepDbId" value="" />
+                <div class="form-group">
+                    <label for="editStepToolName">步骤类型 / 标题</label>
+                    <input type="text" id="editStepToolName" placeholder="例如：manual / execute_sql / 核对客户主表状态" />
+                </div>
+                <div class="form-group">
+                    <label for="editStepSummary">步骤说明 / 结论摘要 <span class="req">*</span></label>
+                    <textarea id="editStepSummary" rows="3" placeholder="记录这一步查了什么、发现了什么"></textarea>
+                </div>
+                <div class="form-group">
+                    <label for="editStepSql">关联 SQL（可选）</label>
+                    <textarea id="editStepSql" rows="4" style="font-family:Consolas,Monaco,monospace;" placeholder="SELECT TOP 50 ..."></textarea>
+                </div>
+                <div class="form-group">
+                    <label for="editStepArgs">参数 / 备注（可选）</label>
+                    <input type="text" id="editStepArgs" placeholder="如传入的单号、参数 JSON 等" />
+                </div>
+                <label class="checkbox-inline">
+                    <input type="checkbox" id="editStepOk" checked />
+                    <span>标记为已完成 / 成功</span>
+                </label>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ghost" id="btnCancelStepModal">取消</button>
+                <button type="button" class="btn btn-primary" id="btnSaveStepModal">保存步骤</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 弹窗 7: 历史排查记录管理 ==================== -->
+    <div class="modal-backdrop hidden" id="agentHistoryModal">
+        <div class="modal-dialog modal-dialog-xl" style="max-width:min(980px,95vw);">
+            <div class="modal-header">
+                <h3>🕘 历史排查记录管理</h3>
+                <button class="modal-close" id="btnCloseHistoryModal">&times;</button>
+            </div>
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;overflow:hidden;flex:1;min-height:0;">
+                <div class="history-mgr-toolbar">
+                    <input type="text" id="historySearchInput" placeholder="按系统、问题关键词或 Run ID 搜索..." style="flex:1;min-width:200px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:6px;font-size:13px;" />
+                    <select id="historyStatusFilter" class="select-sm">
+                        <option value="">全部状态</option>
+                        <option value="done">已完成</option>
+                        <option value="error">出错</option>
+                        <option value="cancelled">已取消</option>
+                        <option value="running">未结束</option>
+                    </select>
+                    <label class="checkbox-inline" style="margin:0;white-space:nowrap;">
+                        <input type="checkbox" id="historySelectAll" />
+                        <span>全选当前列表</span>
+                    </label>
+                    <button type="button" class="btn btn-danger-ghost btn-sm" id="btnBatchDeleteHistory">🗑️ 批量删除选中 (<span id="historySelectedCount">0</span>)</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btnClearAllHistoryInModal">🧹 清空全部</button>
+                </div>
+                <div class="history-mgr-list" id="historyManagerList"></div>
+            </div>
+            <div class="modal-footer" style="justify-content:flex-end;">
+                <button type="button" class="btn btn-ghost" id="btnCloseHistoryFooter">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 弹窗 8: 从知识库秒搜引用（给剧本/步骤用） ==================== -->
+    <div class="modal-backdrop hidden" id="kbRefPickerModal" style="z-index:260;">
+        <div class="modal-dialog modal-dialog-xl" style="max-width:min(920px,94vw);">
+            <div class="modal-header">
+                <h3>📖 从知识库秒搜并引用到排查步骤</h3>
+                <button class="modal-close" id="btnCloseKbRefModal">&times;</button>
+            </div>
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;overflow:hidden;flex:1;min-height:0;">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="text" id="kbRefSearchInput" placeholder="输入报错信息、表名、关键词即时秒搜（复用首页秒搜引擎）..." style="flex:1;min-width:220px;padding:8px 11px;border:1px solid var(--border-strong);border-radius:7px;font-size:13.5px;" />
+                    <select id="kbRefCategorySelect" class="select-sm" style="max-width:180px;">
+                        <option value="">全部模块分类</option>
+                    </select>
+                </div>
+                <div class="history-mgr-list" id="kbRefResultsList" style="min-height:320px;"></div>
+            </div>
+            <div class="modal-footer" style="justify-content:flex-end;">
+                <button type="button" class="btn btn-ghost" id="btnCloseKbRefFooter">关闭</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 全局轻提示 Toast -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script src="js/app.js?v=2026122901"></script>
+    <script src="js/app.js?v=2026123113"></script>
 </body>
 </html>

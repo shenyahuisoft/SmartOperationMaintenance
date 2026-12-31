@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.HttpOverrides;
 using OpsCopilot.Web.Data;
 using OpsCopilot.Web.Services;
+using OpsCopilot.Web.Services.Agent;
+using OpsCopilot.Web.Services.Sql;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -31,11 +33,26 @@ builder.Services.AddSingleton<LocalOcrService>();
 builder.Services.AddScoped<KnowledgeRepository>();
 builder.Services.AddScoped<SettingsRepository>();
 builder.Services.AddScoped<WeComBotRepository>();
+builder.Services.AddScoped<AgentDataSourceRepository>();
+builder.Services.AddScoped<AgentRunRepository>();
+builder.Services.AddScoped<AgentPlaybookRepository>();
 builder.Services.AddScoped<KnowledgeSearchService>();
 builder.Services.AddScoped<DeepSeekService>();
 builder.Services.AddScoped<WeComWebhookService>();
 builder.Services.AddSingleton<WeComAiBotBackgroundService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WeComAiBotBackgroundService>());
+
+// 智能排查 Agent 相关服务与工具
+builder.Services.AddSingleton<AgentConfirmationHub>();
+builder.Services.AddSingleton<AgentFollowUpHub>();
+builder.Services.AddScoped<SqlServerQueryService>();
+builder.Services.AddScoped<IAgentTool, SearchPlaybooksTool>();
+builder.Services.AddScoped<IAgentTool, SearchKnowledgeTool>();
+builder.Services.AddScoped<IAgentTool, ListDbObjectsTool>();
+builder.Services.AddScoped<IAgentTool, GetTableSchemaTool>();
+builder.Services.AddScoped<IAgentTool, GetObjectDefinitionTool>();
+builder.Services.AddScoped<IAgentTool, ExecuteSqlTool>();
+builder.Services.AddScoped<AgentService>();
 
 var app = builder.Build();
 
